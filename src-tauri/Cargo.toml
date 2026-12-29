@@ -1,6 +1,6 @@
 [package]
 name = "turbodesk"
-version = "1.4.0"
+version = "1.5.2"
 edition = "2021"
 rust-version = "1.93"
 
@@ -21,6 +21,9 @@ ring = "0.17"
 semver = "1"
 base64 = "0.22"
 sha2 = "0.10"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 
 [features]
 default = ["custom-protocol"]

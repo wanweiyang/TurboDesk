@@ -167,5 +167,5 @@
     }
     panel.replaceChildren(plan,access);
   }
-  window.TDRouter = {render,stop};
+  window.TDRouter = {render,stop,launchToken:(model,wire)=>active && model===alias && candidates.some(c=>c.wire===wire) ? token : ''};
 })();

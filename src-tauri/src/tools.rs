@@ -1,4 +1,4 @@
-//! Only manage the default per-user CLI files. No provider secrets cross this IPC.
+//! Only manage the default per-user CLI files. Only confirmed managed launches accept a temporary credential.
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,6 +9,124 @@ use std::{
     sync::Mutex,
 };
 use toml_edit::{value, DocumentMut, Item, Table};
+
+mod grok;
+#[cfg(target_os = "macos")]
+pub(crate) mod handoff;
+mod json_clients;
+mod providers;
+
+struct Adapter {
+    dir: &'static str,
+    file: &'static str,
+    credential: &'static str,
+    overrides: &'static [&'static str],
+}
+fn adapter(tool: &str) -> Option<Adapter> {
+    let (dir, file, credential, overrides): (_, _, _, &[&str]) = match tool {
+        "claude" => (
+            ".claude",
+            "settings.json",
+            "ANTHROPIC_AUTH_TOKEN",
+            &[
+                "CLAUDE_CONFIG_DIR",
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_MODEL",
+                "ANTHROPIC_API_KEY",
+            ],
+        ),
+        "codex" => (
+            ".codex",
+            "config.toml",
+            "TURBODESK_API_KEY",
+            &["CODEX_HOME"],
+        ),
+        "grok" => (
+            ".grok",
+            "config.toml",
+            "TURBODESK_GROK_API_KEY",
+            &["GROK_HOME"],
+        ),
+        "opencode" | "opencode-desktop" => (
+            ".config/opencode",
+            "opencode.json",
+            "TURBODESK_OPENCODE_API_KEY",
+            &[
+                "XDG_CONFIG_HOME",
+                "OPENCODE_CONFIG",
+                "OPENCODE_CONFIG_DIR",
+                "OPENCODE_CONFIG_CONTENT",
+            ],
+        ),
+        "mimo-cli" => (
+            ".config/mimocode",
+            "mimocode.json",
+            "TURBODESK_MIMO_API_KEY",
+            &["XDG_CONFIG_HOME", "MIMOCODE_CONFIG", "MIMOCODE_CONFIG_DIR"],
+        ),
+        "qwen" => (
+            ".qwen",
+            "settings.json",
+            "TURBODESK_QWEN_API_KEY",
+            &["QWEN_HOME", "OPENAI_BASE_URL", "OPENAI_MODEL"],
+        ),
+        "pi" => (
+            ".pi/agent",
+            "models.json",
+            "TURBODESK_PI_API_KEY",
+            &["PI_CODING_AGENT_DIR"],
+        ),
+        "openclaw" => (
+            ".openclaw",
+            "openclaw.json",
+            "TURBODESK_OPENCLAW_API_KEY",
+            &[
+                "OPENCLAW_CONFIG_PATH",
+                "OPENCLAW_STATE_DIR",
+                "OPENCLAW_HOME",
+            ],
+        ),
+        _ => return None,
+    };
+    Some(Adapter {
+        dir,
+        file,
+        credential,
+        overrides,
+    })
+}
+
+// Only fixed environment names and validated model IDs reach the launcher.
+#[derive(Default)]
+struct LaunchPlan {
+    args: Vec<String>,
+}
+impl Adapter {
+    fn plan(&self, tool: &str, model: &str) -> Result<LaunchPlan> {
+        if (!cfg!(target_os = "macos") || tool == "opencode-desktop")
+            && self
+                .overrides
+                .iter()
+                .any(|k| env::var_os(k).is_some_and(|v| !v.is_empty()))
+        {
+            return Err(format!(
+                "检测到环境覆盖，请检查：{}",
+                self.overrides.join(", ")
+            ));
+        }
+        let args = match tool {
+            "pi" => vec![
+                "--provider".into(),
+                PROVIDER.into(),
+                "--model".into(),
+                model.into(),
+            ],
+            "opencode" => vec!["--model".into(), format!("{PROVIDER}/{model}")],
+            _ => vec![],
+        };
+        Ok(LaunchPlan { args })
+    }
+}
 
 type Result<T> = std::result::Result<T, String>;
 const IO: &str = "无法安全读写配置，请检查权限、符号链接和文件大小。";
@@ -119,7 +237,7 @@ fn detect(home: &Path, app: &App) -> Option<PathBuf> {
     executable(home, linux)
 }
 
-fn launch(home: &Path, app: &App, binary: &Path) -> Result<Value> {
+fn launch(home: &Path, app: &App, binary: &Path, plan: LaunchPlan) -> Result<Value> {
     if matches!(app, App::Desktop(..)) {
         #[cfg(target_os = "macos")]
         {
@@ -151,11 +269,16 @@ fn launch(home: &Path, app: &App, binary: &Path) -> Result<Value> {
             .arg(
                 r#"on run argv
             set cli to quoted form of (item 1 of argv)
-            tell application "Terminal" to do script ("cd ~ && " & cli)
+            repeat with i from 2 to (count of argv)
+                set cli to cli & " " & quoted form of (item i of argv)
+            end repeat
+            set launchLine to "cd ~ && " & cli
+            tell application "Terminal" to do script launchLine
             tell application "Terminal" to activate
         end run"#,
             )
-            .arg(binary);
+            .arg(binary)
+            .args(&plan.args);
         c
     };
     #[cfg(windows)]
@@ -166,7 +289,10 @@ fn launch(home: &Path, app: &App, binary: &Path) -> Result<Value> {
         );
         c.creation_flags(0x10)
             .env("TURBODESK_CLI_PATH", binary)
-            .raw_arg(r#"/d /v:off /s /k ""%TURBODESK_CLI_PATH%"""#);
+            .raw_arg(format!(
+                r#"/d /v:off /s /k ""%TURBODESK_CLI_PATH%" {}""#,
+                plan.args.join(" ")
+            ));
         c
     };
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -181,7 +307,7 @@ fn launch(home: &Path, app: &App, binary: &Path) -> Result<Value> {
         .find_map(|(name, arg)| executable(home, name).map(|p| (p, arg)))
         .ok_or("未找到终端，请手动启动 CLI。")?;
         let mut c = Command::new(terminal);
-        c.arg(arg).arg(binary);
+        c.arg(arg).arg(binary).args(&plan.args);
         c
     };
     let mut child = cmd
@@ -199,7 +325,7 @@ fn launch(home: &Path, app: &App, binary: &Path) -> Result<Value> {
     Ok(json!({"launched":true}))
 }
 
-fn read(path: &Path) -> Result<Option<String>> {
+pub(crate) fn read(path: &Path) -> Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Ok(m) if m.is_file() && m.len() <= 2 * 1024 * 1024 => {
@@ -209,7 +335,7 @@ fn read(path: &Path) -> Result<Option<String>> {
     }
 }
 
-fn write(path: &Path, content: &str) -> Result<()> {
+pub(crate) fn write(path: &Path, content: &str) -> Result<()> {
     if content.len() > 2 * 1024 * 1024 {
         return Err(IO.into());
     }
@@ -387,6 +513,7 @@ fn codex_config(
     Ok((doc.to_string(), before))
 }
 
+#[cfg(test)]
 fn manage(
     home: &Path,
     action: &str,
@@ -396,37 +523,103 @@ fn manage(
     confirmation: Option<&str>,
     capabilities: &[String],
 ) -> Result<Value> {
+    manage_request(
+        home,
+        action,
+        tool,
+        node,
+        model,
+        confirmation,
+        capabilities,
+        None,
+    )
+}
+fn manage_request(
+    home: &Path,
+    action: &str,
+    tool: &str,
+    node: &str,
+    model: &str,
+    confirmation: Option<&str>,
+    capabilities: &[String],
+    launch_key: Option<&str>,
+) -> Result<Value> {
     let app = app(tool)?;
+    if cfg!(target_os = "macos")
+        && matches!(app, App::Cli(_))
+        && action == "applyLaunch"
+        && launch_key.is_none()
+    {
+        return Err("请先在接入中心填写或解锁密钥，或启用智能路由。".into());
+    }
+    if let Some(key) = launch_key {
+        if !cfg!(target_os = "macos")
+            || action != "applyLaunch"
+            || !matches!(app, App::Cli(_))
+            || key.is_empty()
+            || key.len() > 8192
+            || !key.bytes().all(|b| b.is_ascii_graphic())
+            || model.contains(key)
+            || (node == "auto" && (key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit())))
+        {
+            return Err("启动凭据无效，请检查所选节点。".into());
+        }
+    }
     if action == "launch" {
         return launch(
             home,
             &app,
             &detect(home, &app).ok_or("未检测到应用，请检查安装位置或 PATH。")?,
+            LaunchPlan::default(),
         );
     }
-    let (claude, dir, file) = match tool {
-        "claude" => (true, home.join(".claude"), "settings.json"),
-        "codex" => (false, home.join(".codex"), "config.toml"),
-        _ if action == "status" => {
-            return Ok(
-                json!({"binary":detect(home,&app),"path":null,"backup":false,"configured":false}),
+    let Some(spec) = adapter(tool) else {
+        return if action == "status" {
+            Ok(
+                json!({"binary":detect(home,&app),"path":null,"backup":false,"configured":false,"adapter":null}),
             )
-        }
-        _ => return Err("该应用仅支持检测与启动。".into()),
+        } else {
+            Err("该应用仅支持检测与启动。".into())
+        };
     };
+    // Both OpenCode clients use a single provider file and backup.
+    let client = tool;
+    let tool = if client == "opencode-desktop" {
+        "opencode"
+    } else {
+        client
+    };
+    let claude = tool == "claude";
+    let mut dir = home.to_path_buf();
+    for component in spec.dir.split('/') {
+        dir.push(component);
+        if dir.is_symlink() {
+            return Err(IO.into());
+        }
+    }
+    let file = spec.file;
     let path = dir.join(file);
     let backup = dir.join(format!("{file}.turbodesk.bak"));
-    if dir.is_symlink() {
-        return Err(IO.into());
-    }
     if action == "status" {
+        let caps: &[&str] = match tool {
+            "claude" => &["context1m"],
+            "codex" => &["context1m", "webSearch"],
+            _ => &[],
+        };
+        let metadata = json!({"wire":if claude {"anthropic"}else{"openai"},"credential":spec.credential,"capabilities":caps});
         return Ok(
-            json!({"binary":detect(home,&app),"path":path,"backup":backup.is_file(),"configured":path.is_file()}),
+            json!({"binary":detect(home,&app),"path":path,"backup":backup.is_file(),"configured":path.is_file(),"adapter":metadata,"handoff":cfg!(target_os="macos") && matches!(app,App::Cli(_))}),
         );
     }
+    let launching = matches!(action, "previewLaunch" | "applyLaunch");
+    let binary = if launching {
+        Some(detect(home, &app).ok_or("未检测到应用，请刷新应用列表。")?)
+    } else {
+        None
+    };
     let restore = match action {
         "previewRestore" | "restore" => true,
-        "preview" | "apply" => false,
+        "preview" | "apply" | "previewLaunch" | "applyLaunch" => false,
         _ => return Err("未知操作".into()),
     };
     if capabilities.len() > 3
@@ -436,6 +629,12 @@ fn manage(
         })
     {
         return Err("未知能力选项。".into());
+    }
+    if !restore
+        && matches!(tool, "opencode" | "mimo-cli")
+        && path.with_extension("jsonc").try_exists().map_err(|_| IO)?
+    {
+        return Err("发现同名 JSONC 配置，请先手动核对优先级。".into());
     }
     let mut notes = Vec::<String>::new();
     let source = read(&path)?;
@@ -485,6 +684,7 @@ fn manage(
             || !model
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"-._/:+@".contains(&c))
+            || model.starts_with('-')
             || model.starts_with("sk-")
         {
             return Err("请填写有效模型 ID，不要填写密钥。".into());
@@ -518,7 +718,40 @@ fn manage(
         }
         json!({"base":base,"model":selected,"model_provider":PROVIDER})
     };
-    let (text, mut before) = if claude {
+    let plan = if launching {
+        if (!cfg!(target_os = "macos") || matches!(app, App::Desktop(..)))
+            && env::var_os(spec.credential).is_none_or(|s| s.is_empty())
+        {
+            return Err(format!("请先在启动环境设置 {}", spec.credential));
+        }
+        Some(spec.plan(client, model)?)
+    } else {
+        None
+    };
+    let (text, mut before) = if tool == "grok" {
+        grok::config(
+            source.as_deref().unwrap_or(""),
+            &target,
+            restore,
+            snapshot.as_ref(),
+        )?
+    } else if matches!(tool, "pi" | "openclaw") {
+        providers::config(
+            tool,
+            source.as_deref().unwrap_or("{}"),
+            &target,
+            restore,
+            snapshot.as_ref(),
+        )?
+    } else if matches!(tool, "opencode" | "qwen" | "mimo-cli") {
+        json_clients::config(
+            tool,
+            source.as_deref().unwrap_or("{}"),
+            &target,
+            restore,
+            snapshot.as_ref(),
+        )?
+    } else if claude {
         claude_config(source.as_deref().unwrap_or("{}"), &target, restore)?
     } else {
         codex_config(
@@ -532,9 +765,22 @@ fn manage(
     };
     let digest = format!(
         "{:x}",
-        Sha256::digest(json!([tool, restore, source, saved, target, capabilities]).to_string())
+        Sha256::digest(
+            json!([
+                client,
+                restore,
+                source,
+                saved,
+                target,
+                capabilities,
+                path,
+                binary,
+                text
+            ])
+            .to_string()
+        )
     );
-    if matches!(action, "preview" | "previewRestore") {
+    if matches!(action, "preview" | "previewRestore" | "previewLaunch") {
         let mut changes = if restore {
             "恢复首次接入前的模型、入口及提供商选择；其他设置保留。".into()
         } else if claude {
@@ -542,9 +788,17 @@ fn manage(
                 "env.ANTHROPIC_BASE_URL = {} · model = {}",
                 target["base"], target["model"]
             )
+        } else if tool != "codex" {
+            format!(
+                "model = {model} · base_url = {} · 凭据变量 {}",
+                target["base"], spec.credential
+            )
         } else {
             format!("model = {model} · model_provider = turbodesk · base_url = {} · wire_api = responses · env_key = TURBODESK_API_KEY",target["base"])
         };
+        if let Some(bin) = &binary {
+            changes.push_str(&format!("\n启动：{}", bin.display()));
+        }
         for note in notes {
             changes.push_str(" · ");
             changes.push_str(&note);
@@ -555,13 +809,13 @@ fn manage(
         return Err(CHANGED.into());
     }
     if !dir.exists() {
-        fs::create_dir(&dir).map_err(|_| IO)?;
+        fs::create_dir_all(&dir).map_err(|_| IO)?;
     }
     if saved.is_none() {
         before["tool"] = json!(tool);
         before["existed"] = json!(source.is_some());
         write(&backup, &before.to_string())?;
-    } else if !restore && !claude {
+    } else if !restore && tool == "codex" {
         let mut updated = snapshot.ok_or(INVALID)?;
         let mut changed = false;
         for key in ["web_search", "model_context_window"] {
@@ -584,11 +838,23 @@ fn manage(
     if restore {
         fs::remove_file(backup).map_err(|_| "已恢复，备份未能清除。")?;
     }
+    if let (Some(bin), Some(plan)) = (binary, plan) {
+        #[cfg(target_os = "macos")]
+        let (bin, plan) = if let Some(key) = launch_key {
+            let (exe, args) = handoff::serve(&bin, &plan, client, key)?;
+            (exe, LaunchPlan { args })
+        } else {
+            (bin, plan)
+        };
+        return launch(home, &app, &bin, plan).map_err(|e| format!("配置已应用，可恢复备份。{e}"));
+    }
     Ok(json!({"restored":restore}))
 }
 
 #[tauri::command]
 pub fn tools(
+    window: tauri::WebviewWindow,
+    launch_key: Option<String>,
     action: String,
     tool: String,
     node: Option<String>,
@@ -596,12 +862,15 @@ pub fn tools(
     confirmation: Option<String>,
     capabilities: Option<Vec<String>>,
 ) -> Result<Value> {
+    if window.label() != "main" {
+        return Err("仅主窗口可管理应用".into());
+    }
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().map_err(|_| "工具配置锁异常")?;
     let home = env::home_dir()
         .filter(|p| p.is_absolute())
         .ok_or("找不到用户目录。")?;
-    manage(
+    manage_request(
         &home,
         &action,
         &tool,
@@ -609,6 +878,7 @@ pub fn tools(
         model.as_deref().unwrap_or_default(),
         confirmation.as_deref(),
         capabilities.as_deref().unwrap_or_default(),
+        launch_key.as_deref(),
     )
 }
 
@@ -690,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn launch_catalog_is_closed_and_desktop_settings_are_off_limits() {
+    fn launch_catalog_is_closed_and_manual_settings_are_off_limits() {
         for id in [
             "claude-desktop",
             "chatgpt",
@@ -699,7 +969,6 @@ mod tests {
             "grok-build",
             "hermes",
             "mimo",
-            "opencode-desktop",
             "qoder",
             "workbuddy",
             "workbuddy-ai",
@@ -716,6 +985,51 @@ mod tests {
         for id in ["../codex", "claude --help", "dsh", "cmd.exe", "grok;echo"] {
             assert!(app(id).is_err());
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn mac_cli_handles_missing_credentials_without_fallback() {
+        let home = mock_home();
+        let error = manage(&home, "applyLaunch", "grok", "auto", "smart", None, &[]).unwrap_err();
+        assert!(error.contains("解锁"));
+        assert!(!home.join(".grok").exists());
+        fs::remove_dir(home).unwrap();
+    }
+
+    #[test]
+    fn native_adapters_roundtrip_and_share_opencode_backup() {
+        let home = mock_home();
+        for tool in ["grok", "opencode", "mimo-cli", "pi", "qwen", "openclaw"] {
+            let run = |tool: &str, action: &str, model: &str, token: Option<&str>| {
+                manage(&home, action, tool, "auto", model, token, &[])
+            };
+            let status = run(tool, "status", "", None).unwrap();
+            let path = Path::new(status["path"].as_str().unwrap());
+            let credential = status["adapter"]["credential"].as_str().unwrap();
+            for model in ["first", "second"] {
+                let preview = run(tool, "preview", model, None).unwrap();
+                let token = preview["confirmation"].as_str();
+                assert!(run(tool, "applyLaunch", model, token).is_err());
+                run(tool, "apply", model, token).unwrap();
+                let text = fs::read_to_string(path).unwrap();
+                assert!(
+                    text.contains(credential)
+                        && text.contains(model)
+                        && text.contains("127.0.0.1:8787/auto/v1"),
+                    "{tool}"
+                );
+            }
+            let restore = if tool == "opencode" {
+                "opencode-desktop"
+            } else {
+                tool
+            };
+            let preview = run(restore, "previewRestore", "", None).unwrap();
+            run(restore, "restore", "", preview["confirmation"].as_str()).unwrap();
+            assert!(!path.exists(), "{tool}");
+        }
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

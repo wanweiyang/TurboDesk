@@ -53,8 +53,6 @@ nav button { padding-block:7px }
 .unified-row code {flex:1; min-width:110px}
 .unified-list {max-height:245px;overflow:auto}
 aside button { display:flex; align-items:center; gap:12px; color:#c9d2ec; padding:10px 13px; font-size:14px }
-aside button:hover:not(:disabled) { background:#ffffff0d; color:white }
-nav button[aria-current=page],nav button[aria-current=page]:hover:not(:disabled) { background:#ffffff21; color:white; font-weight:600 }
 nav svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round; stroke-linecap:round }
 .side-label { justify-content:space-between; margin:20px 4px 6px; border-top:1px solid #ffffff20; padding:12px 0 0 9px; color:#9ca9ce; font-size:12px }
 .side-label button { padding:6px; font-size:12px }

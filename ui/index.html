@@ -103,11 +103,12 @@
       <small id="identity"></small>
       <article class="card">
         <div class="row"><h3>API Key</h3><span id="saved" class="tag"></span><button id="legacy" class="plain push" hidden>从旧版钥匙串导入</button></div>
-        <div class="row"><input type="text" id="key" class="mono" aria-label="API Key" placeholder="粘贴当前服务商的密钥" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="8192"><button id="mask">隐藏</button><button id="forget" class="plain">清空</button></div>
-        <small>默认明文显示，不自动保存。更换或清空密钥会清除该服务商的对话和模型目录。</small>
+        <div class="row"><input type="password" id="key" class="mono" aria-label="API Key" placeholder="粘贴当前服务商的密钥" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="8192"><button id="mask">显示</button><button id="forget" class="plain">清空输入</button></div>
+        <div class="row wrap"><label class="row"><input type="checkbox" id="disk-auto" checked>自动保存到本机</label><button id="disk-save" class="push">保存密钥</button><button id="disk-remove" class="danger" hidden>删除本机密钥</button></div>
+        <small>本机配置文件 api-keys.json 明文存储，重启自动读取。清空输入只清除本次使用的密钥。更换或清空会清除该服务商的临时对话和模型目录。</small>
         <div class="row wrap"><button class="primary" id="discover">查询模型 →</button><button id="to-models">手动指定模型</button><button id="to-proxy" class="plain push">查看代理与线路 →</button></div>
         <div class="divider"></div>
-        <label for="pass">本地加密口令</label>
+        <label for="pass">独立口令加密备份（可选）</label>
         <div class="row wrap"><input id="pass" type="password" placeholder="至少 12 个字符，不能与 API Key 相同" autocomplete="new-password" spellcheck="false"><button id="unlock" hidden>解锁</button><button id="save-key">加密保存</button><button class="danger" id="delete-key" hidden>删除记录</button></div>
         <small id="vault-note" role="status">口令不上传、不保存，忘记后无法找回。重启应用后需手动解锁。</small>
       </article>
@@ -162,10 +163,10 @@
         <div class="row wrap"><span>关闭窗口会收至托盘。退出将停止内置网关，独立常驻服务不受影响。</span><button class="danger push" id="quit">退出 TurboDesk</button></div>
       </article>
       <article class="card"><h3>隐私与存储</h3>
-        <p>临时密钥仅保留在内存中。已加密保存的密钥和主动开启的本地历史需在各自页面单独删除。清空临时数据同时停用统一路由。</p>
+        <p>清空临时数据会停用统一路由，不删除本机密钥文件。重启会恢复已保存的密钥，永久删除请前往「服务商与密钥」。</p>
         <div><button id="lock-all">清空所有临时密钥与对话</button></div>
       </article>
-      <small>TurboDesk · v1.4.0</small>
+      <small>TurboDesk · v1.5.2</small>
     </section>
   </main>
   <dialog id="compare" aria-labelledby="compare-title">
@@ -185,11 +186,12 @@
     <small>至少填写一个可信的公网 HTTPS 地址，不要填写密钥。两个协议共用密钥，域名必须相同。添加后地址不可修改。</small>
     <div id="onboard">
       <label for="new-key">API Key · 仅用于当前服务商</label>
-      <div class="row"><input type="text" id="new-key" autocomplete="off" spellcheck="false" maxlength="8192" placeholder="粘贴 API Key，可稍后填写"><button id="new-mask">隐藏</button></div>
+      <div class="row"><input type="password" id="new-key" autocomplete="off" spellcheck="false" maxlength="8192" placeholder="粘贴 API Key，可稍后填写"><button id="new-mask">显示</button></div>
       <div class="row"><select id="new-wire" aria-label="模型协议"><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select><button id="new-refresh">刷新模型 ID</button></div>
       <input id="new-model" class="mono" aria-label="默认模型 ID" placeholder="选择下方模型或手动输入 ID" maxlength="512" autocomplete="off">
       <small id="new-info" role="status"></small><div id="new-list"></div>
-      <label class="row"><input type="checkbox" id="new-remember">加密保存密钥</label>
+      <label class="row"><input type="checkbox" id="new-disk" checked>保存到本机配置文件（明文，重启自动读取）</label>
+      <label class="row"><input type="checkbox" id="new-remember">仅用独立口令加密保存（重启需解锁）</label>
       <input type="password" id="new-pass" autocomplete="new-password" hidden placeholder="设置独立口令，至少 12 个字符">
     </div>
     <div class="row"><label class="row"><input type="checkbox" id="enabled">启用服务商</label><label class="row"><input type="checkbox" id="keepalive">后台保活</label><small>定期发起匿名 HEAD 请求</small></div>

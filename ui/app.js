@@ -115,6 +115,7 @@ function navigate(next) {
   $('empty').hidden = !empty;
   // Hidden panels should not retain credentials, deleted conversations or
   // event handlers for a different provider. Restore only the active session.
+  if(pendingSave && (page !== 'access' || pendingSave.provider!==selected)) flushKeyWrites();
   if (empty || page !== 'access') $('key').value = $('pass').value = '';
   if (empty || page !== 'chat') {
     $('draft').value = '';
@@ -257,6 +258,8 @@ async function settings(change = null, comparison = false, onboarding = null) {
   $('apply').disabled = $('dismiss').disabled = $('delete-provider').disabled = true;
   const generation = lifetime;
   try {
+    await flushKeyWrites();
+    if (generation !== lifetime) return;
     const data = await invoke('settings', {change: change && {...change, version}});
     if (generation !== lifetime) return;
     if (typeof data.version !== 'string' || !Array.isArray(data.providers)) throw Error();
@@ -278,12 +281,26 @@ async function settings(change = null, comparison = false, onboarding = null) {
     version = data.version;
     providers = next;
     $('issue').hidden = true;
+    if (!change || change.action === 'update') {
+      try {
+        const keys = await keyFile('load');
+        if (generation !== lifetime) return;
+        for (const p of providers) {
+          if (!p.enabled) continue;
+          const state = session(p), stored = keys[p.id];
+          state.disk = typeof stored === 'string' && validKey(stored);
+          if (state.disk && !state.key && !state.cleared) state.key = stored;
+          if (state.disk && state.key === stored) state.diskStatus = '已保存到本机';
+        }
+      } catch { toast('本机密钥文件读取失败，原文件未改动。'); }
+    }
     if (change) {
       let extra='';
       if(added && onboarding){
         const {wire,key,pass,model,ids,quick}=onboarding;
         const state=session(added);state.wire=wire;
         if(added.enabled)state.key=key;
+        if (onboarding.disk && key && !pass && !await saveDisk(added)) extra='，密钥未保存，请重试';
         if(model){
           const c=channel();c.model=c.manual=model;if(ids.length)c.ids=ids;
           try{localStorage.setItem(`td:model:${added.id}:${wire}`,model);}catch{extra='，默认模型未能持久保存';}
@@ -300,6 +317,7 @@ async function settings(change = null, comparison = false, onboarding = null) {
       if (change.action === 'delete') {
         try { localStorage.removeItem(storageName(change.id));for(const wire of wires)localStorage.removeItem(`td:model:${change.id}:${wire}`);toast('服务商已删除'); }
         catch { toast('服务商已删除，但未能清理本机密文。'); }
+        try {await keyFile('delete',change.id);} catch {toast('服务商已删除，但本机密钥文件清理失败。');}
       } else toast(comparison?'已保存出站线路，新请求生效':'服务商配置已保存'+extra);
     }
   } catch {
@@ -341,7 +359,7 @@ let quickTool=null, draftRevision=0, draftIDs=[];
 function resetOnboard(){
   quickTool=null;
   for(const id of ['new-key','new-pass','new-model','proxy-pass'])$(id).value='';
-  $('new-key').type='text';$('new-mask').textContent='隐藏';
+  $('new-key').type='password';$('new-mask').textContent='显示';$('new-disk').checked=true;
   $('new-pass').hidden=true;$('new-remember').checked=false;
   invalidateDraft();
 }
@@ -382,7 +400,8 @@ $('new-refresh').onclick=async()=>{
   finally{if(revision===draftRevision)$('new-refresh').disabled=false;}
 };
 $('new-model').oninput=()=>{if(draftIDs.length)drawDraftIDs();};
-$('new-remember').onchange=()=>{ $('new-pass').hidden=!$('new-remember').checked;if($('new-pass').hidden)$('new-pass').value=''; };
+$('new-remember').onchange=()=>{ $('new-pass').hidden=!$('new-remember').checked;if($('new-pass').hidden)$('new-pass').value='';else $('new-disk').checked=false; };
+$('new-disk').onchange=()=>{if($('new-disk').checked){$('new-remember').checked=false;$('new-remember').onchange();}};
 $('new-mask').onclick=()=>{const hide=$('new-key').type==='text';$('new-key').type=hide?'password':'text';$('new-mask').textContent=hide?'显示':'隐藏';};
 for(const id of ['openai','anthropic','new-key','proxy-host','proxy-port','proxy-user'])$(id).oninput=()=>{
   if(editing)return;
@@ -445,10 +464,10 @@ $('apply').onclick = () => {
   if(model&&(!/^[!-~]{1,512}$/.test(model)||model.startsWith('sk-')))return error('请填写有效的模型 ID，不要填写密钥。');
   if(quickTool&&(!meta.enabled||!model||wire!==quickTool.wire))return error('请选择应用支持的协议、启用服务商并填写模型 ID。');
   if($('new-remember').checked&&(!key||[...pass.trim()].length<12||pass.trim()===key))return error('请填写密钥，并设置至少 12 个字符的独立口令。');
-  return settings({action:'add', ...meta, ...bases},false,{wire,key,model,pass,ids:draftIDs,quick:quickTool});
+  return settings({action:'add', ...meta, ...bases},false,{wire,key,model,pass,disk:$('new-disk').checked,ids:draftIDs,quick:quickTool});
 };
 $('delete-provider').onclick = async () => {
-  if (editing && await ask(`删除 ${editing.name}？`, `节点 ${editing.id} 的接入地址将失效，临时对话和本机加密密钥也会删除。已保存的历史需单独删除。`)) {
+  if (editing && await ask(`删除 ${editing.name}？`, `节点 ${editing.id} 的接入地址将失效，临时对话、本机密钥和加密备份也会删除。已保存的历史需单独删除。`)) {
     await settings({action:'delete',id:editing.id});
   }
 };
@@ -480,8 +499,42 @@ async function unseal(name, password, record) {
   return new TextDecoder().decode(value);
 }
 function validKey(key) { return /^[!-~]{1,8192}$/.test(key); }
+const keyFile = (action,node,key) => invoke('provider_keys',{request:{action,version,...(node?{node}:{}),...(key?{key}:{})}});
+let writes = Promise.resolve(), pendingSave;
+function cancelPending() {
+  if (pendingSave) clearTimeout(pendingSave.timer);
+  pendingSave = null;
+}
+function flushKeyWrites() {
+  if (pendingSave) saveDisk(pendingSave.provider);
+  return writes;
+}
+function saveDisk(p, remove=false) {
+  if (pendingSave?.provider === p) cancelPending();
+  const state=session(p), key=state.key, revision=version;
+  if (!remove && !validKey(key)) {toast('请先输入有效的密钥。');return Promise.resolve(false);}
+  state.diskStatus = remove ? '删除中…' : '保存中…';
+  if (selected===p && page==='access') renderVault();
+  writes = writes.then(async()=>{
+    try {
+      if (revision!==version || !providers.includes(p)) throw Error();
+      await keyFile(remove?'delete':'save',p.id,remove?undefined:key);
+      state.disk=!remove;
+      if(state.key===key) state.diskStatus=remove?'':'已保存到本机';
+      return true;
+    } catch {
+      state.diskStatus=remove?'删除失败':'保存失败';
+      toast(`${p.name}：${state.diskStatus}，请检查本机密钥文件权限。`);
+      return false;
+    } finally { if (selected===p && page==='access') renderVault(); }
+  });
+  return writes;
+}
 function setKey(value) {
   if (session().key === value) return;
+  cancelPending();
+  session().cleared = !value;
+  session().diskStatus = value ? '未保存' : '';
   if(session().key){window.TDRouter?.stop();window.TDStudio?.clear();}
   session().key = value;
   session().channels.clear();
@@ -494,20 +547,25 @@ function renderVault() {
   let saved = false, available = true;
   try { saved = localStorage.getItem(storageName(selected.id)) !== null; } catch { available = false; }
   const supported = !!window.crypto?.subtle && available;
-  $('saved').textContent = saved ? '已有加密记录' : '未保存';
+  $('saved').textContent = session().diskStatus || (session().disk?'本机已保存 · 本次已清空':saved?'已有加密记录':'未保存');
+  $('disk-auto').checked = session().autoSave !== false;
+  $('disk-remove').hidden = !session().disk;
+  $('disk-remove').disabled = blocked();
+  $('disk-auto').disabled = $('disk-save').disabled = blocked() || !selected.enabled;
   $('unlock').hidden = $('delete-key').hidden = !saved;
   $('save-key').textContent = saved ? '覆盖保存' : '加密保存';
   $('legacy').hidden = !mac;
   for (const id of ['reload','edit','delete-key']) $(id).disabled = blocked();
   for (const id of ['key','forget','legacy','discover','to-models']) $(id).disabled = blocked() || !selected.enabled;
   for (const id of ['pass','unlock','save-key']) $(id).disabled = blocked() || !selected.enabled || !supported;
-  $('vault-note').textContent = !supported ? '本机加密存储不可用，仅可临时使用密钥。' : vaultBusy ? '正在处理…' :
-    '口令不上传、不保存，忘记后无法找回。重启应用后需手动解锁。';
+  $('vault-note').textContent = !supported ? '独立口令加密不可用，仍可使用本机配置文件。' : vaultBusy ? '正在处理…' :
+    '口令备份需手动解锁，不会替代或删除本机明文记录。';
 }
 function renderAccess() {
   $('provider-name').textContent = selected.name;
   $('kind').textContent = selected.enabled ? '已启用' : '已停用';
   $('identity').textContent = `${selected.id} · ${new URL(selected.openai || selected.anthropic).host} · ${selected.enabled && selected.keepalive?'后台保活':'保活关闭'} · 出站 ${proxySummary(selected)}`;
+  $('key').type='password';$('mask').textContent='显示';
   $('key').value = session().key;
   $('pass').value = '';
   renderVault();
@@ -574,7 +632,27 @@ async function vault(op) {
     navigate(page);
   }
 }
-$('key').oninput = () => { if (!blocked()) setKey($('key').value.trim()); };
+$('key').oninput = event => {
+  if (blocked()) return;
+  const p=selected;
+  setKey($('key').value.trim());
+  renderVault();
+  if (session().autoSave===false || !validKey(session().key)) return;
+  if (event?.inputType==='insertFromPaste') return saveDisk(p);
+  cancelPending();
+  pendingSave={provider:p,timer:setTimeout(()=>saveDisk(p),650)};
+};
+$('key').onblur = flushKeyWrites;
+$('disk-auto').onchange = () => {
+  session().autoSave=$('disk-auto').checked;
+  if(!session().autoSave) cancelPending();
+  else if(session().key) saveDisk(selected);
+};
+$('disk-save').onclick = () => saveDisk(selected);
+$('disk-remove').onclick = async () => {
+  const p=selected;
+  if(!blocked() && await ask('删除本机密钥？',`删除 ${p.name} 的配置文件记录并清空当前输入。独立口令备份不受影响。`) && selected===p && await saveDisk(p,true) && selected===p){setKey('');renderAccess();}
+};
 $('mask').onclick = () => {
   const hide = $('key').type === 'text';
   $('key').type = hide ? 'password' : 'text';
@@ -1087,6 +1165,7 @@ $('quit').onclick = async () => {
   }
 };
 function clearMemory() {
+  cancelPending();
   window.TDVoice?.cancel();window.TDRouter?.stop();window.TDStudio?.clear();
   lifetime++;
   sessions.clear();

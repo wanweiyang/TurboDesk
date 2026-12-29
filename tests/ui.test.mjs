@@ -27,6 +27,7 @@ async function setup(mock = {}, platform = 'Linux', clock = performance, integra
   }
   const get = id => { assert.ok(elements.has(id),`Missing element: ${id}`); return elements.get(id); };
   const commands = {
+    provider_keys:()=>({}),
     settings: () => ({version:'v1',providers:['crs','ohmytoken'].map(id=>({id,name:id,openai:`https://${id}.example/v1`,anthropic:`https://${id}.example`,enabled:true,keepalive:true}))}), autostart: ({enabled}) => !!enabled,
     metrics: () => ({routes:{crs:{requests:3}},probes:{crs:{warm_ms:10}}}),
     ...mock
@@ -108,7 +109,22 @@ test('local assets and text-only rendering; only Tauri command transport', () =>
   assert.doesNotMatch(html,/(src|href)="(?:https?:|\/\/)|\son\w+=/i);
   assert.doesNotMatch(read('style.css'),/@import|url\(https?:/i);
   assert.doesNotMatch(source,/\b(fetch|XMLHttpRequest|WebSocket|EventSource|innerHTML|outerHTML|sessionStorage|eval)\b/);
-  assert.match(html,/type="text" id="key"/);
+  assert.match(html,/type="password" id="key"/);
+});
+
+test('provider file survives fresh sessions, isolates nodes and supports explicit removal',async()=>{
+  const records={}, mock={provider_keys:({request:r})=>{
+    if(r.action==='load') return {...records};
+    if(r.action==='save')records[r.node]=r.key;
+    if(r.action==='delete')delete records[r.node];
+  }};
+  const first=await setup(mock),key=randomUUID();first.click('nav-access');
+  first.input('key',key);await first.get('key').onblur();
+  assert.equal(first.get('saved').textContent,'已保存到本机');assert.equal(first.store.size,0);
+  const next=await setup(mock);next.click('nav-access');assert.equal(next.get('key').value,key);
+  next.get('nodes').children[1].click();assert.equal(next.get('key').value,'');
+  next.get('nodes').children[0].click();const remove=next.click('disk-remove');next.click('yes');await remove;
+  const last=await setup(mock);last.click('nav-access');assert.equal(last.get('key').value,'');
 });
 
 test('per-node WebCrypto vault roundtrip, wrong node, deletion and explicit macOS import', async () => {

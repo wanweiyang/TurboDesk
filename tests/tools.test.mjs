@@ -15,15 +15,16 @@ class Element {
   change(value) { this[this.type === 'checkbox' ? 'checked' : 'value'] = value; return this.onchange(); }
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
-async function setup({confirm = false, installed = ['claude','codex','deepseek-harness'], store = new Map(), failure, empty} = {}) {
+async function setup({confirm = false, installed = ['claude','codex','deepseek-harness'], store = new Map(), failure, empty, adapters = {}, failAction, handoff=false, token='', sessionKey='must-not-cross-ipc'} = {}) {
   const root = new Element('section'), calls = [], prompts = [], notices = [], quick = [], window = {};
   const selected = empty ? undefined : {id:'local', name:'Local', enabled:true, anthropic:true, openai:true};
   const providers = empty ? [] : [selected, {...selected, enabled:false, name:'Disabled', id:'off'}];
   const el = (...args) => new Element(...args);
   window.openProviderForTool = (wire, save) => quick.push({wire,save});
+  window.TDRouter={launchToken:(model,wire)=>model==='smart' && wire==='openai'?token:''};
   runInNewContext(source, {window, document:{getElementById:() => root}, el, selected, providers,
     localStorage:{getItem:id => store.get(id) ?? null, setItem:(id,value) => store.set(id,value)},
-    session:() => ({key:'must-not-cross-ipc', channels:new Map([
+    session:() => ({key:sessionKey, channels:new Map([
       ['openai', {model:'gpt-test', ids:['gpt-test','gpt-next']}],['anthropic',{model:'sonnet', ids:['sonnet','opus']}]
     ])}),
     action:(label, onclick, cls) => Object.assign(el('button', label, cls), {onclick}),
@@ -32,9 +33,9 @@ async function setup({confirm = false, installed = ['claude','codex','deepseek-h
     invoke:async (name,args) => {
       assert.equal(name, 'tools');
       calls.push(structuredClone(args));
-      if (args.tool === failure) throw '检测不可用';
-      if (args.action === 'status') return {binary:installed.includes(args.tool) ? `/bin/${args.tool}` : null,
-        path:['claude','codex'].includes(args.tool) ? 'mock' : null, backup:true};
+      if (args.tool === failure || args.action === failAction) throw '检测不可用';
+      if (args.action === 'status') return {handoff,binary:installed.includes(args.tool) ? `/bin/${args.tool}` : null,
+        adapter:adapters[args.tool],path:adapters[args.tool] || ['claude','codex'].includes(args.tool) ? 'mock' : null, backup:true};
       return {path:'mock', backup:'mock.bak', changes:'原生差异', confirmation:'nonce'};
     }});
   window.TDTools.render();
@@ -68,7 +69,7 @@ test('real detector IDs, installed filter, search, pin and failure state are ind
 
 test('no writes without confirmation; only installed tools can be launched', async () => {
   const {find, click, actions, prompts} = await setup({installed:[]});
-  assert.equal(find('终端启动').disabled, true);
+  assert.equal(find('应用并启动').disabled, true);
   assert.equal(find('Disabled'), undefined);
   await click('预览配置');
   await click('恢复备份');
@@ -77,7 +78,7 @@ test('no writes without confirmation; only installed tools can be launched', asy
   assert.match(prompts[0].detail,/原生差异/);
 });
 
-test('auto route warning, exact confirmation binding, no session secrets and fixed launch', async () => {
+test('auto route warning, exact confirmation binding, no session secrets and managed launch', async () => {
   const {tile,find,click,actions,calls,prompts,store} = await setup({confirm:true});
   tile('Codex CLI').click();
   find('Codex CLI 路由').change('auto');
@@ -91,21 +92,22 @@ test('auto route warning, exact confirmation binding, no session secrets and fix
   assert.deepEqual(actions()[1], {...args, action:'apply', confirmation:'nonce'});
   await click('恢复备份');
   assert.deepEqual(actions()[3], {tool:'codex', action:'restore', confirmation:'nonce'});
-  await click('终端启动');
-  assert.deepEqual(actions().at(-1), {tool:'codex', action:'launch'});
+  await click('应用并启动');
+  assert.deepEqual(actions().at(-2), {...args, action:'previewLaunch'});
+  assert.deepEqual(actions().at(-1), {...args, action:'applyLaunch', confirmation:'nonce'});
   assert.match(prompts.at(-1).detail,/1M 上下文 · Web Search/);
   assert.doesNotMatch(JSON.stringify([calls,...store.values()]), /must-not-cross-ipc/);
 });
 
-test('per-app capability persistence; manual tools never send preferences or write settings', async () => {
-  const {tile,find,click,actions,prompts,store} = await setup();
+test('manual tools never offer capability switches or send preferences', async () => {
+  const {tile,find,click,actions,prompts} = await setup();
   tile('DeepSeek Harness').click();
-  find('Image').change(true);
+  assert.equal(find('Image'),undefined);
   click('gpt-next');
   assert.equal(find('预览配置'),undefined);
   assert.equal(find('恢复备份'),undefined);
   await tile('DeepSeek Harness').ondblclick();
-  assert.match(prompts[0].detail,/gpt-next.*\n.*\n.*Image/);
+  assert.doesNotMatch(prompts[0].detail,/gpt-next/);
   assert.match(prompts[0].detail,/手动配置/);
   assert.deepEqual(actions(),[]);
   find('启动前预览').change(false);
@@ -114,13 +116,8 @@ test('per-app capability persistence; manual tools never send preferences or wri
   for (const label of ['技能','MCP','记忆']) {
     click(label);
     assert.ok(find(`${label} · 使用指南`));
-    assert.equal(find('Image').className,'td-summary');
+    assert.ok(find('按应用原配置启动'));
   }
-  const next = await setup({store});
-  assert.equal(next.find('Image').checked,false);
-  next.tile('DeepSeek Harness').click();
-  assert.equal(next.find('Image').checked,true);
-  assert.equal(next.find('Web Search').checked,false);
 });
 
 test('manual model edits survive re-render but do not enter local storage', async () => {
@@ -138,6 +135,10 @@ test('manual model edits survive re-render but do not enter local storage', asyn
   await click('预览配置');
   assert.deepEqual(actions(),[{tool:'claude',action:'preview',node:'local',model:'custom-model',capabilities:['context1m']}]);
   assert.doesNotMatch(JSON.stringify([...store.values()]),/custom-model|must-not-cross-ipc/);
+  const next = await setup({store});
+  assert.equal(next.find('1M 上下文').checked,true);
+  next.tile('Codex CLI').click();
+  assert.equal(next.find('1M 上下文').checked,false);
 });
 
 test('quick add binds only the saved compatible provider and model, surviving navigation', async () => {
@@ -151,12 +152,67 @@ test('quick add binds only the saved compatible provider and model, surviving na
   await tick();
   assert.equal(find('Claude Code 模型 ID').value,'opus');
   assert.equal(find('Claude Code 路由').value,'added');
-  find('Image').change(true);
+  assert.equal(find('Image'),undefined);
   await click('预览配置');
-  assert.deepEqual(actions(),[{tool:'claude',action:'preview',node:'added',model:'opus',capabilities:['image']}]);
+  assert.deepEqual(actions(),[{tool:'claude',action:'preview',node:'added',model:'opus',capabilities:[]}]);
   tile('Codex CLI').click();
   assert.equal(find('预览配置').disabled,true);
   providers[0].enabled = false;
   tile('Claude Code').click();
   assert.equal(find('预览配置').disabled,true);
+});
+
+const grok = {wire:'openai',credential:'TURBODESK_GROK_API_KEY',capabilities:[]};
+test('macOS handoff is confirmation-only, route-specific and never persisted',async()=>{
+  for(const confirm of [false,true]) for(const auto of [false,true]){
+    const token='f'.repeat(64);
+    const {tile,click,find,actions,prompts,store}=await setup({confirm,token,handoff:true,installed:['grok'],adapters:{grok}});
+    tile('Grok Build CLI').click();
+    if(auto)find('Grok Build CLI 路由').change('auto');
+    await click('应用并启动');
+    await tile('Grok Build CLI').ondblclick();
+    assert.deepEqual(actions().filter(c=>c.launchKey).map(c=>[c.action,c.launchKey]),confirm?[['applyLaunch',auto?token:'must-not-cross-ipc']]:[]);
+    assert.doesNotMatch(JSON.stringify([prompts,...store.values()]),/must-not-cross-ipc|f{64}/);
+  }
+});
+test('locked provider never opens a terminal or writes settings',async()=>{
+  const {tile,click,actions}=await setup({confirm:true,handoff:true,sessionKey:'',installed:['grok'],adapters:{grok}});
+  tile('Grok Build CLI').click();await click('应用并启动');assert.deepEqual(actions(),[]);
+});
+test('managed Grok uses native adapter, selected model and a launch-specific preview even on double-click', async () => {
+  const store = new Map([['turbodesk:tools:v1',JSON.stringify({preferences:{grok:['image','webSearch']}})]]);
+  const {tile,find,actions,prompts,calls} = await setup({store,confirm:true,installed:['grok'],adapters:{grok}});
+  find('启动前预览')?.change(false);
+  tile('Grok Build CLI').click();
+  assert.ok(find(grok.credential));
+  assert.equal(find('Image'),undefined);
+  assert.equal(find('Web Search'),undefined);
+  find('gpt-next').click();
+  await tile('Grok Build CLI').ondblclick();
+  const args = {tool:'grok',node:'local',model:'gpt-next',capabilities:[]};
+  assert.deepEqual(actions(),[{...args,action:'previewLaunch'},{...args,action:'applyLaunch',confirmation:'nonce'}]);
+  assert.match(prompts[0].detail,/gpt-next/);
+  assert.match(prompts[0].detail,/TURBODESK_GROK_API_KEY/);
+  assert.doesNotMatch(JSON.stringify([calls,prompts,...store.values()]),/must-not-cross-ipc/);
+});
+
+test('managed launches never fall back on cancelled confirmation, failed preview or failed application',async()=>{
+  for (const failAction of [undefined,'previewLaunch','applyLaunch']) {
+    const {tile,click,actions,prompts} = await setup({installed:['grok'],adapters:{grok},failAction,confirm:!!failAction});
+    tile('Grok Build CLI').click();
+    await click('应用并启动');
+    assert.equal(prompts.length,failAction==='previewLaunch'?0:1);
+    assert.deepEqual(actions().map(c=>c.action),failAction==='applyLaunch'?['previewLaunch','applyLaunch']:['previewLaunch']);
+  }
+});
+
+test('explicit null disables legacy adapter and original config launch requires confirmation with empty model',async()=>{
+  const {tile,find,click,prompts,actions} = await setup({installed:['grok'],adapters:{grok,claude:null}});
+  assert.equal(find('预览配置'),undefined);
+  find('启动前预览').change(false);
+  tile('Grok Build CLI').click();
+  const model = find('Grok Build CLI 模型 ID');model.value='';model.oninput();
+  await click('终端启动');
+  assert.match(prompts[0].title,/按原配置启动/);
+  assert.deepEqual(actions(),[]);
 });

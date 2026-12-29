@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod client;
+mod provider_keys;
 mod island;
 mod tools;
 mod update;
@@ -204,6 +205,8 @@ fn show(app: &tauri::AppHandle) {
     }
 }
 fn main() {
+    #[cfg(target_os = "macos")]
+    tools::handoff::dispatch();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(
@@ -261,6 +264,7 @@ fn main() {
             client::router,
             client::usage,
             settings,
+            provider_keys::provider_keys,
             discover_models,
             compare_routes,
             copy,

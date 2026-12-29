@@ -66,6 +66,8 @@
 #tools .td-address code { font-size:11px; min-width:0 }
 #tools .td-address button { padding:5px 3px; font-size:12px; color:var(--accent) }
 #tools .td-error { color:var(--bad) }
+#tools .td-manual { padding:9px 12px; background:var(--rail); border-radius:12px }
+#tools .td-summary:empty { display:none }
 #tools .td-dock { grid-column:1/-1; border-top:1px solid var(--line); padding:14px 22px; gap:20px }
 #tools .td-binding { flex:1; min-width:0 }
 #tools .td-binding small { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
