@@ -135,7 +135,12 @@ func makeTable(items []provider, tr http.RoundTripper, invalid bool) *routingTab
 	})
 	mux.HandleFunc("GET /metrics", metrics)
 	mux.HandleFunc("POST /probe", func(w http.ResponseWriter, r *http.Request) {
-		if !measure(r.Context(), targets, true) {
+		selected, status := probeSelection(r.URL.RawQuery, targets)
+		if status != 0 {
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
+		if !measure(r.Context(), selected, true) {
 			http.Error(w, "busy", 429)
 			return
 		}
@@ -143,7 +148,7 @@ func makeTable(items []provider, tr http.RoundTripper, invalid bool) *routingTab
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintln(w, `{"service":"ai-turbo-proxy","ok":true,"desktop_version":"0.4.1"}`)
+		fmt.Fprintln(w, `{"service":"ai-turbo-proxy","ok":true,"desktop_version":"0.5.0"}`)
 	})
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

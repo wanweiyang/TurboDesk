@@ -17,6 +17,7 @@
       <button id="nav-chat" aria-current="page"><svg viewBox="0 0 24 24"><path d="M8 19l-5 3 1-6a9 9 0 1 1 4 3Z M8 10h8M8 14h5"/></svg>对话</button>
       <button id="nav-access"><svg viewBox="0 0 24 24"><path d="M9 11a6 6 0 1 1 4 4l-3 3H7v3H3v-4Z"/><circle cx="16" cy="8" r="1"/></svg>服务商与密钥</button>
       <button id="nav-models"><svg viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg>模型中心</button>
+      <button id="nav-proxy"><svg viewBox="0 0 24 24"><path d="M4 6h12l-3-3m3 3-3 3M20 18H8l3-3m-3 3 3 3M4 6v8m16-4v8"/></svg>代理中心</button>
       <button id="nav-monitor"><svg viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>监控</button>
       <button id="nav-options"><svg viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>设置</button>
     </nav>
@@ -92,6 +93,12 @@
       <div id="catalog" class="grid"></div>
       <button id="more" hidden>显示更多</button>
     </section>
+    <section id="proxy" class="scroll" hidden>
+      <div class="row wrap"><h2>本机反向代理</h2><span id="proxy-count" class="tag"></span><code class="push">127.0.0.1:8787</code></div>
+      <small>复制本地地址到客户端，使用对应服务商的密钥。按地址直连指定上游，不接管系统网络、不转换协议、不跨节点重试。</small>
+      <div id="proxy-list"></div>
+      <small>单节点测速只向所选域名发送匿名 HEAD，比较连接池和新建连接的耗时。HTTP 状态码不是模型权限检查；关闭保活后仍可手动测速。</small>
+    </section>
     <section id="monitor" class="scroll" hidden>
       <div class="row wrap"><h2>网关运行状态</h2><small class="push" id="updated"></small></div>
       <div id="metrics" class="grid"></div>
@@ -108,7 +115,7 @@
         <p>对话和临时密钥仅保留在内存中。加密保存的密钥只在本机可用，按服务商单独管理。</p>
         <div><button id="lock-all">清空所有临时密钥与对话</button></div>
       </article>
-      <small>TurboDesk · v0.4.1</small>
+      <small>TurboDesk · v0.5.0</small>
     </section>
   </main>
   <dialog id="editor" aria-labelledby="edit-title">

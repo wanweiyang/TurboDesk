@@ -87,6 +87,11 @@ section { flex:1; min-height:0; min-width:0; width:100%; max-width:1260px; margi
 #metrics dl { display:grid; grid-template-columns:auto 1fr; gap:9px; font-variant-numeric:tabular-nums; font-size:13px }
 dt { color:var(--sub) } dd { text-align:right; font-weight:600 }
 #metrics h3 { min-width:0 }
+#proxy-list { display:grid; gap:16px }
+.proxy-route { padding:12px; border-radius:10px; background:var(--bg); display:grid; gap:6px }
+.proxy-route code { user-select:text; font-weight:600; min-width:0 }
+.proxy-route small { overflow-wrap:anywhere }
+.probe-result { font-variant-numeric:tabular-nums; line-height:1.8 }
 /* Conversation */
 #chat { padding:15px var(--gutter) 14px; display:flex; flex-direction:column; max-width:1000px }
 #choose { max-width:52%; flex-shrink:1; color:var(--accent) }

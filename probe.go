@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,6 +60,24 @@ type probeTarget struct {
 	host      string
 	keepalive bool
 	transport http.RoundTripper
+}
+
+// Only an absent query means "all". Invalid selectors must not trigger a
+// broader measurement or allow a caller to supply a destination.
+func probeSelection(raw string, targets map[string]probeTarget) (map[string]probeTarget, int) {
+	if raw == "" {
+		return targets, 0
+	}
+	query, err := url.ParseQuery(raw)
+	if err != nil || len(query) != 1 || len(query["node"]) != 1 || !slug.MatchString(query.Get("node")) {
+		return nil, http.StatusBadRequest
+	}
+	id := query.Get("node")
+	target, ok := targets[id]
+	if !ok {
+		return nil, http.StatusNotFound
+	}
+	return map[string]probeTarget{id: target}, 0
 }
 
 func measure(ctx context.Context, hosts map[string]probeTarget, compare bool) bool {

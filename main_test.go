@@ -138,10 +138,32 @@ func TestAPIOnly(t *testing.T) {
 			}
 			if path == "/healthz" {
 				var health map[string]any
-				if json.Unmarshal(w.Body.Bytes(), &health) != nil || health["service"] != "ai-turbo-proxy" || health["ok"] != true || health["desktop_version"] != "0.4.1" {
+				if json.Unmarshal(w.Body.Bytes(), &health) != nil || health["service"] != "ai-turbo-proxy" || health["ok"] != true || health["desktop_version"] != "0.5.0" {
 					t.Errorf("unexpected health response: %s", w.Body.String())
 				}
 			}
+		}
+	}
+}
+
+func TestProbeScope(t *testing.T) {
+	targets := map[string]probeTarget{"first": {host: "a.example"}, "second": {host: "b.example"}}
+	chosen, status := probeSelection("node=second", targets)
+	if status != 0 || len(chosen) != 1 || chosen["second"].host != "b.example" {
+		t.Fatal("wrong target selection")
+	}
+	all, status := probeSelection("", targets)
+	if status != 0 || len(all) != 2 {
+		t.Fatal("all-provider probe failed")
+	}
+	h := makeTable([]provider{{ID: "off", Name: "Disabled", Enabled: false, OpenAI: "https://off.example"}}, nil, false)
+	for query, want := range map[string]int{"node=off": 404, "node=missing": 404, "node=": 400, "node=a&node=b": 400, "node=a&host=b": 400, "node=https://example.org": 400, "nod=a": 400} {
+		r := httptest.NewRequest("POST", "/probe?"+query, nil)
+		r.Host = addr
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("%s: got %d want %d", query, w.Code, want)
 		}
 	}
 }

@@ -167,6 +167,21 @@ test('versioned provider edits, validation, presets, copy and operational IPC', 
   assert.equal(calls.at(-1).args.enabled,true);
 });
 
+test('proxy center copies stable URLs and probes only the chosen provider',async()=>{
+  const {get,click,calls}=await setup({copy:()=>{},probe:()=>{},metrics:()=>({probes:{ohmytoken:{checked:'2026-01-01T00:00:00Z',reused:true,warm_ms:77,status:405,protocol:'HTTP/2.0'}}})});
+  click('nav-proxy');
+  const cards=get('proxy-list').children;
+  assert.equal(cards.length,2);
+  const [,openai,anthropic,line]=cards[1].children;
+  assert.equal(anthropic.children[1].textContent,'转发到 → https://ohmytoken.example/v1/messages');
+  await openai.children[0].children[2].click();
+  assert.equal(calls.at(-1).args.text,'http://127.0.0.1:8787/ohmytoken/v1');
+  await line.children[1].click();
+  assert.equal(calls.find(c=>c.name==='probe').args.node,'ohmytoken');
+  assert.match(line.children[0].textContent,/77.0 ms · 复用 · HTTP\/2.0 · HTTP 405/);
+  click('nav-monitor');await click('probe');assert.equal(calls.filter(c=>c.name==='probe').at(-1).args.node,null);
+});
+
 test('optional relay presets can be added repeatedly and removed without returning', async () => {
   let providers=[],serial=0;
   const {get,click,calls}=await setup({settings:({change})=>{

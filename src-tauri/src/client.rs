@@ -114,15 +114,18 @@ pub async fn metrics(net: State<'_, Network>) -> Result<Value, String> {
     .await
 }
 #[tauri::command]
-pub async fn probe(net: State<'_, Network>) -> Result<(), String> {
+pub async fn probe(net: State<'_, Network>, node: Option<String>) -> Result<(), String> {
+    let mut request = net.http.post(format!("{BASE}/probe"));
+    if let Some(id) = node {
+        if !valid_id(&id) {
+            return Err("无效节点".into());
+        }
+        request = request.query(&[("node", id)]);
+    }
     net.ready().await?;
-    send(
-        net.http
-            .post(format!("{BASE}/probe"))
-            .timeout(Duration::from_secs(22)),
-    )
-    .await
-    .map(|_| ())
+    send(request.timeout(Duration::from_secs(22)))
+        .await
+        .map(|_| ())
 }
 #[tauri::command]
 pub async fn models(

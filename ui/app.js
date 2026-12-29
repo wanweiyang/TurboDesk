@@ -4,7 +4,7 @@
 const {invoke, Channel} = window.__TAURI__.core;
 const $ = id => document.getElementById(id);
 const mac = /Mac/.test(navigator.platform);
-const pages = ['chat','access','models','monitor','options'];
+const pages = ['chat','access','models','proxy','monitor','options'];
 const wires = ['openai','anthropic'];
 const presets = [
   {name:''},
@@ -77,7 +77,7 @@ function renderRail() {
     const btn = action('', () => {
       if (blocked()) return;
       selected = p;
-      navigate(!p.enabled || page === 'monitor' || page === 'options' ? 'access' : page);
+      navigate(!p.enabled || ['monitor','proxy','options'].includes(page) ? 'access' : page);
     });
     btn.append(el('span', p.name));
     if (!p.enabled) btn.append(el('small','已停用','push'));
@@ -122,17 +122,18 @@ function navigate(next) {
     $('nav-' + name).setAttribute('aria-current', name === page ? 'page' : 'false');
   }
   $('title').textContent = $('nav-' + page).textContent;
-  $('route').hidden = empty || page === 'monitor' || page === 'options';
+  $('route').hidden = empty || ['monitor','proxy','options'].includes(page);
   $('probe').hidden = empty || page !== 'monitor';
   $('inactive').hidden = $('route').hidden || selected.enabled;
   renderRail();
   if (!selected) {
-    $('endpoints').replaceChildren(); $('metrics').replaceChildren();
+    $('endpoints').replaceChildren(); $('metrics').replaceChildren(); $('proxy-list').replaceChildren();
     return;
   }
   if (page === 'access') renderAccess();
   if (page === 'models') renderModels();
   if (page === 'chat') renderChat();
+  if (page === 'proxy') renderProxy();
   if (page === 'monitor') renderMetrics();
 }
 for (const name of pages) $('nav-' + name).onclick = () => navigate(name);
@@ -141,7 +142,7 @@ for (const wire of wires) $('wire-' + wire).onclick = () => {
   session().wire = wire;
   navigate(page);
 };
-$('gateway').onclick = () => navigate('monitor');
+$('gateway').onclick = () => navigate('proxy');
 $('current').onclick = () => navigate('access');
 $('enable').onclick = () => { if (!blocked()) editProvider(selected); };
 
@@ -563,7 +564,44 @@ $('clear-chat').onclick = async () => {
   }
 };
 
-let metrics, checking = false;
+let metrics, checking = false, measuring = null;
+const proxyRows = new Map();
+function renderProxy() {
+  proxyRows.clear();
+  $('proxy-count').textContent = `${providers.filter(p=>p.enabled).length} / ${providers.length} 已启用`;
+  $('proxy-list').replaceChildren(...providers.map(p=>{
+    const card=el('article','','card'), header=el('div','','row wrap');
+    const manage=action('管理',()=>{if(!blocked()){selected=p;navigate('access');}},'plain');
+    header.append(el('h3',p.name),el('span',!p.enabled?'已停用':p.keepalive?'保活 30 秒':'保活关闭','tag'),el('code',p.id,'push'),manage);
+    card.append(header);
+    if(!p.enabled){card.append(el('small','已停用，不转发新请求。'));return card;}
+    for(const wire of wires.filter(w=>p[w])) {
+      const claude=wire==='anthropic';
+      const base=`http://127.0.0.1:8787/${p.id}/${claude?'anthropic':'v1'}`;
+      const upstream=claude ? p.anthropic.replace(/\/v1$/,'')+'/v1/messages' : p.openai+'/chat/completions';
+      const route=el('div','','proxy-route'), row=el('div','','row wrap');
+      row.append(el('strong',claude?'Claude Code':'OpenAI'),el('code',base),copyButton(base,'复制入口'));
+      route.append(row,el('small',`转发到 → ${upstream}`));card.append(route);
+    }
+    const result=el('small','','probe-result'),test=action('单节点测速',()=>runProbe(p.id),'push');
+    const line=el('div','','row');line.append(result,test);card.append(line);
+    proxyRows.set(p.id,{test,result});return card;
+  }));
+  updateProxy();
+}
+function updateProxy(){
+  const time=value=>new Date(value).toLocaleTimeString();
+  const ms=value=>Number.isFinite(value)&&value>0?`${value.toFixed(1)} ms`:'—';
+  for(const [id,{test,result}] of proxyRows){
+    test.disabled=measuring!==null;
+    test.textContent=measuring===id?'测速中…':'单节点测速';
+    const p=metrics?.probes?.[id];
+    if(!p){result.textContent=metrics?'还没有探测记录':'网关未连接';continue;}
+    const pool=p.error||`连接池 ${ms(p.warm_ms)} · ${p.reused?'复用':'新建'} · ${p.protocol} · HTTP ${p.status}`;
+    const cold=p.cold_checked&&!p.cold_checked.startsWith('0001')?` · 冷直连 ${p.cold_status?ms(p.cold_ms):'失败'} (${time(p.cold_checked)})`:'';
+    result.textContent=`${p.checked?time(p.checked)+' · ':''}${pool}${cold}`;
+  }
+}
 function renderMetrics() {
   const fmt = (n,unit='ms') => Number.isFinite(n) && n > 0 ? `${n.toFixed(1)} ${unit}` : '—';
   $('metrics').replaceChildren(...providers.map(p => {
@@ -598,15 +636,19 @@ async function refresh() {
   } finally {
     checking = false;
     if (page === 'monitor') renderMetrics();
+    if (page === 'proxy') updateProxy();
   }
 }
-$('probe').onclick = async () => {
+async function runProbe(node) {
+  if(measuring!==null)return;
+  measuring=node || '*';updateProxy();
   $('probe').disabled = true;
   $('probe').textContent = '正在测速…';
-  try { await invoke('probe'); await refresh(); }
+  try { await invoke('probe',{node}); await refresh(); }
   catch { toast('测速暂不可用，请稍后再试。'); }
-  finally { $('probe').disabled = false; $('probe').textContent = '服务商测速'; }
-};
+  finally { measuring=null;updateProxy();$('probe').disabled = false; $('probe').textContent = '服务商测速'; }
+}
+$('probe').onclick = () => runProbe(null);
 async function autostart(enabled = null) {
   const toggle = $('autostart');
   toggle.disabled = true;
