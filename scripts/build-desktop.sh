@@ -10,11 +10,14 @@ if [ -e "$APP" ] && [ "$(plutil -extract CFBundleIdentifier raw "$APP/Contents/I
   exit 1
 fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp desktop/Info.plist "$APP/Contents/Info.plist"
-swiftc -swift-version 5 -O -parse-as-library desktop/*.swift -o "$APP/Contents/MacOS/TurboDesk"
-go build -trimpath -o "$APP/Contents/MacOS/ai-turbo-proxy" .
-swift desktop/tools/Icon.swift "$APP/Contents/Resources/AppIcon.icns"
-codesign -fs - "$APP/Contents/MacOS/ai-turbo-proxy"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/src-tauri/target}"
+python3 scripts/sidecar.py
+cargo build --release --locked --manifest-path src-tauri/Cargo.toml
+cp scripts/Info.plist "$APP/Contents/Info.plist"
+cp "$CARGO_TARGET_DIR/release/turbodesk" "$APP/Contents/MacOS/TurboDesk"
+cp "$CARGO_TARGET_DIR/release/turbodesk-gateway" "$APP/Contents/MacOS/turbodesk-gateway"
+cp src-tauri/icons/icon.icns "$APP/Contents/Resources/AppIcon.icns"
+codesign -fs - "$APP/Contents/MacOS/turbodesk-gateway"
 codesign -fs - "$APP"
 codesign --verify --deep --strict "$APP"
 printf 'Built %s\n' "$APP"

@@ -1,0 +1,644 @@
+'use strict';
+
+// All I/O other than the local encrypted vault goes through the native shell.
+const {invoke, Channel} = window.__TAURI__.core;
+const $ = id => document.getElementById(id);
+const mac = /Mac/.test(navigator.platform);
+const pages = ['chat','access','models','monitor','options'];
+const wires = ['openai','anthropic'];
+const builtins = [
+  {id:'crs', name:'CRS', host:'crs.0w0ai.com'},
+  {id:'ohmytoken', name:'OhMyToken', host:'api.ohmytoken.com'}
+].map(p => ({...p, openai:true, anthropic:true, enabled:true, keepalive:true, builtin:true}));
+const presets = [
+  {name:''},
+  {name:'DeepSeek', openai:'https://api.deepseek.com', anthropic:'https://api.deepseek.com/anthropic'},
+  {name:'OpenAI', openai:'https://api.openai.com/v1'},
+  {name:'Anthropic', anthropic:'https://api.anthropic.com'},
+  {name:'Gemini', openai:'https://generativelanguage.googleapis.com/v1beta/openai'},
+  {name:'OpenRouter', openai:'https://openrouter.ai/api/v1'},
+  {name:'通义千问', openai:'https://dashscope.aliyuncs.com/compatible-mode/v1'},
+  {name:'Moonshot', openai:'https://api.moonshot.cn/v1'}
+];
+let providers = builtins, selected = builtins[0], version, page = 'chat';
+let pendingChat, editing, syncing = false, vaultBusy = false, lifetime = 0;
+const sessions = new Map();
+function session(p = selected) {
+  if (!sessions.has(p.id)) sessions.set(p.id, {key:'', wire:p.openai?'openai':'anthropic', channels:new Map()});
+  return sessions.get(p.id);
+}
+function channel() {
+  const {channels,wire} = session();
+  if (!channels.has(wire)) channels.set(wire, {model:'', manual:'', search:'', limit:60, threads:new Map()});
+  return channels.get(wire);
+}
+function thread() {
+  const {threads,model} = channel();
+  if (!threads.has(model)) threads.set(model, {messages:[], draft:'', note:''});
+  return threads.get(model);
+}
+function el(tag, text = '', cls = '') {
+  const item = document.createElement(tag);
+  item.className = cls;
+  item.textContent = text;
+  return item;
+}
+function action(label, run, cls = '') {
+  const button = el('button', label, cls);
+  button.onclick = run;
+  return button;
+}
+let toastTimer;
+function toast(message) {
+  clearTimeout(toastTimer);
+  $('toast').textContent = message;
+  $('toast').hidden = false;
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3200);
+}
+function ask(title, detail) {
+  const dialog = $('confirm');
+  $('question').textContent = title;
+  $('detail').textContent = detail;
+  return new Promise(resolve => {
+    dialog.returnValue = '';
+    dialog.onclose = () => resolve(dialog.returnValue === 'yes');
+    $('yes').onclick = () => dialog.close('yes');
+    $('no').onclick = () => dialog.close();
+    dialog.showModal();
+  });
+}
+function copyButton(text, label = '复制') {
+  return action(label, async () => {
+    try { await invoke('copy', {text}); toast('已复制到剪贴板'); }
+    catch { toast('无法访问剪贴板，请手动复制。'); }
+  }, 'plain');
+}
+function blocked() { return !!pendingChat || syncing || vaultBusy; }
+function renderRail() {
+  $('nodes').replaceChildren(...providers.map(p => {
+    const btn = action('', () => {
+      if (blocked()) return;
+      selected = p;
+      navigate(!p.enabled || page === 'monitor' || page === 'options' ? 'access' : page);
+    });
+    btn.append(el('span', p.name));
+    if (!p.enabled) btn.append(el('small','已停用','push'));
+    else if (sessions.get(p.id)?.key) btn.append(el('small','已填','push'));
+    btn.title = `${p.name} · ${p.id}`;
+    btn.setAttribute('aria-pressed', String(p.id === selected.id));
+    btn.disabled = blocked();
+    return btn;
+  }));
+  $('add').disabled = blocked() || version == null || providers.length >= builtins.length + 32;
+  $('current').textContent = selected.name;
+  $('current').title = selected.id;
+  for (const wire of wires) {
+    const btn = $('wire-' + wire);
+    btn.hidden = !selected[wire];
+    btn.disabled = blocked();
+    btn.setAttribute('aria-pressed', String(session().wire === wire));
+  }
+  $('lock-all').disabled = blocked();
+  $('retry').disabled = blocked();
+}
+function navigate(next) {
+  page = next;
+  // Hidden panels should not retain credentials, deleted conversations or
+  // event handlers for a different provider. Restore only the active session.
+  if (page !== 'access') $('key').value = $('pass').value = '';
+  if (page !== 'chat') {
+    $('draft').value = '';
+    $('messages').replaceChildren();
+    if (pendingChat) pendingChat.body = null;
+  }
+  if (page !== 'models') {
+    $('catalog').replaceChildren();
+    $('manual').value = $('search').value = '';
+  }
+  for (const name of pages) {
+    $(name).hidden = name !== page;
+    $('nav-' + name).setAttribute('aria-current', name === page ? 'page' : 'false');
+  }
+  $('title').textContent = $('nav-' + page).textContent;
+  $('route').hidden = page === 'monitor' || page === 'options';
+  $('probe').hidden = page !== 'monitor';
+  $('inactive').hidden = selected.enabled || $('route').hidden;
+  renderRail();
+  if (page === 'access') renderAccess();
+  if (page === 'models') renderModels();
+  if (page === 'chat') renderChat();
+  if (page === 'monitor') renderMetrics();
+}
+for (const name of pages) $('nav-' + name).onclick = () => navigate(name);
+for (const wire of wires) $('wire-' + wire).onclick = () => {
+  if (blocked() || !selected[wire]) return;
+  session().wire = wire;
+  navigate(page);
+};
+$('gateway').onclick = () => navigate('monitor');
+$('current').onclick = () => navigate('access');
+$('enable').onclick = () => { if (!blocked()) editProvider(selected); };
+
+// Provider addresses cannot be edited in place. Never reuse a session when
+// an externally updated configuration changes the identity behind a route.
+function validateBases({openai,anthropic}) {
+  const addresses = [openai,anthropic].filter(Boolean);
+  if (!addresses.length) return false;
+  const hosts = new Set();
+  for (const address of addresses) {
+    const match = /^https:\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]+))(\/[\w.~/-]*)?$/i.exec(address);
+    if (!match || /\.(local|localhost)$/i.test(match[1]) || /\/\/|\/\.{1,2}(?:\/|$)/.test(match[2] || '')) return false;
+    hosts.add(match[1].toLowerCase());
+  }
+  return hosts.size === 1;
+}
+async function settings(change = null) {
+  if (blocked()) return;
+  syncing = true;
+  renderRail();
+  if (page === 'access') renderVault();
+  $('apply').disabled = $('dismiss').disabled = $('delete-provider').disabled = true;
+  const generation = lifetime;
+  try {
+    const data = await invoke('settings', {change: change && {...change, version}});
+    if (generation !== lifetime) return;
+    if (typeof data.version !== 'string' || !Array.isArray(data.providers)) throw Error();
+    const ids = new Set(builtins.map(p => p.id));
+    for (const p of data.providers) {
+      if (!/^[a-z][a-z0-9-]{0,39}$/.test(p.id) || ids.has(p.id) || !validateBases(p)) throw Error();
+      ids.add(p.id);
+    }
+    const next = [...builtins, ...data.providers];
+    for (const prior of providers) {
+      const current = next.find(p => p.id === prior.id);
+      if (!current?.enabled || prior.openai !== current.openai || prior.anthropic !== current.anthropic) sessions.delete(prior.id);
+    }
+    const added = next.find(p => !providers.some(old => old.id === p.id));
+    selected = (change?.action === 'add' && added) || next.find(p => p.id === selected.id) || builtins[0];
+    version = data.version;
+    providers = next;
+    $('issue').hidden = true;
+    if (change) {
+      $('editor').close();
+      page = 'access';
+      if (change.action === 'delete') {
+        try { localStorage.removeItem(storageName(change.id)); toast('服务商已删除'); }
+        catch { toast('服务商已删除，但未能清理本机密文。'); }
+      } else toast('服务商配置已保存');
+    }
+  } catch {
+    if (change) $('editor-error').textContent = '保存失败，请核对地址和名称。若配置已变化，请取消并重新读取。';
+    else {
+      for (const p of providers) if (!p.builtin) sessions.delete(p.id);
+      if (!selected.builtin) selected = builtins[0];
+      providers = builtins;
+      version = null;
+      $('issue').hidden = false;
+    }
+  } finally {
+    syncing = false;
+    $('apply').disabled = $('dismiss').disabled = $('delete-provider').disabled = false;
+    navigate(page);
+  }
+}
+for (const [i,p] of presets.entries()) {
+  const option = el('option',p.name || '自定义');
+  option.value = String(i);
+  $('preset').append(option);
+}
+function fillProvider(p) {
+  for (const field of ['name',...wires]) $(field).value = p[field] || '';
+  $('enabled').checked = p.enabled ?? true;
+  $('keepalive').checked = p.keepalive ?? true;
+  $('keepalive').disabled = !$('enabled').checked;
+  $('editor-error').textContent = '';
+}
+function editProvider(p) {
+  if (blocked() || p?.builtin) return;
+  editing = p;
+  $('edit-title').textContent = p ? '编辑服务商' : '添加服务商';
+  $('preset-label').hidden = $('openai').readOnly = $('anthropic').readOnly = !!p;
+  $('preset').value = '0';
+  $('delete-provider').hidden = !p;
+  fillProvider(p || presets[0]);
+  $('editor').showModal();
+}
+$('reload').onclick = $('retry').onclick = () => settings();
+$('add').onclick = () => editProvider();
+$('edit').onclick = () => editProvider(selected);
+$('preset').onchange = () => fillProvider(presets[$('preset').value]);
+$('enabled').onchange = () => { $('keepalive').disabled = !$('enabled').checked; };
+$('dismiss').onclick = () => $('editor').close();
+$('editor').oncancel = e => { if (syncing) e.preventDefault(); };
+$('apply').onclick = () => {
+  const meta = {name:$('name').value.trim(),enabled:$('enabled').checked,keepalive:$('keepalive').checked};
+  if (!meta.name) { $('editor-error').textContent = '请输入服务商名称。'; return; }
+  if (editing) return settings({action:'update', id:editing.id, ...meta});
+  const bases = {openai:$('openai').value.trim(),anthropic:$('anthropic').value.trim()};
+  if (!validateBases(bases)) {
+    $('editor-error').textContent = '请使用同一公网域名的 HTTPS 地址，不含端口、凭据、参数或片段。';
+    return;
+  }
+  return settings({action:'add', ...meta, ...bases});
+};
+$('delete-provider').onclick = async () => {
+  if (editing && await ask(`删除 ${editing.name}？`, `节点 ${editing.id} 的接入地址将失效，对话和本机加密记录也会删除。此操作不可撤销。`)) {
+    await settings({action:'delete',id:editing.id});
+  }
+};
+
+// Vault v1: random salt + nonce per write; bind the ciphertext to the provider.
+const storageName = id => `turbodesk:v1:${id}`;
+const utf8 = new TextEncoder();
+async function vaultKey(password, salt) {
+  const material = await crypto.subtle.importKey('raw', utf8.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',iterations:600000,salt}, material,
+    {name:'AES-GCM',length:256}, false, ['encrypt','decrypt']);
+}
+function params(name, iv) { return {name:'AES-GCM', iv, additionalData:utf8.encode(name), tagLength:128}; }
+async function seal(name, password, value) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await vaultKey(password,salt);
+  const data = await crypto.subtle.encrypt(params(name,iv),key,utf8.encode(value));
+  const encode = bytes => btoa(String.fromCharCode(...bytes));
+  return JSON.stringify({v:1,salt:encode(salt),iv:encode(iv),ciphertext:encode(new Uint8Array(data))});
+}
+async function unseal(name, password, record) {
+  const data = JSON.parse(record);
+  const decode = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+  const salt = decode(data.salt), iv = decode(data.iv), ciphertext = decode(data.ciphertext);
+  if (data.v !== 1 || salt.length !== 16 || iv.length !== 12 || ciphertext.length <= 16) throw Error();
+  const key = await vaultKey(password,salt);
+  const value = await crypto.subtle.decrypt(params(name,iv),key,ciphertext);
+  return new TextDecoder().decode(value);
+}
+function validKey(key) { return /^[!-~]{1,8192}$/.test(key); }
+function setKey(value) {
+  if (session().key === value) return;
+  session().key = value;
+  session().channels.clear();
+  $('messages').replaceChildren();
+  $('catalog').replaceChildren();
+  $('draft').value = $('manual').value = $('search').value = '';
+  renderRail();
+}
+function renderVault() {
+  let saved = false, available = true;
+  try { saved = localStorage.getItem(storageName(selected.id)) !== null; } catch { available = false; }
+  const supported = !!window.crypto?.subtle && available;
+  $('saved').textContent = saved ? '已有加密记录' : '未保存';
+  $('unlock').hidden = $('delete-key').hidden = !saved;
+  $('save-key').textContent = saved ? '覆盖保存' : '加密保存';
+  $('legacy').hidden = !mac;
+  for (const id of ['reload','edit','delete-key']) $(id).disabled = blocked();
+  for (const id of ['key','forget','legacy','discover','to-models']) $(id).disabled = blocked() || !selected.enabled;
+  for (const id of ['pass','unlock','save-key']) $(id).disabled = blocked() || !selected.enabled || !supported;
+  $('vault-note').textContent = !supported ? '本机加密存储不可用，仅可临时使用密钥。' : vaultBusy ? '正在处理…' :
+    '口令不上传、不保存，忘记后无法找回。重启应用后需手动解锁。';
+}
+function renderAccess() {
+  $('provider-name').textContent = selected.name;
+  $('kind').textContent = selected.builtin ? '内置' : selected.enabled ? '自定义' : '已停用';
+  $('edit').hidden = !!selected.builtin;
+  $('identity').textContent = `${selected.id} · ${selected.host || new URL(selected.openai || selected.anthropic).host} · ${selected.enabled && selected.keepalive?'后台保活':'保活关闭'}`;
+  $('key').value = session().key;
+  $('pass').value = '';
+  renderVault();
+  const list = $('endpoints');
+  list.replaceChildren();
+  function copyRow(text,label) {
+    const row = el('div','','row');
+    row.append(el('code',text),copyButton(text,label));
+    list.append(row);
+  }
+  const base = `http://127.0.0.1:8787/${selected.id}`;
+  if (!selected.enabled) list.append(el('small','启用服务商后即可复制接入地址。'));
+  else {
+    if (selected.openai) {
+      list.append(el('small','OpenAI 兼容 · Base URL'));
+      copyRow(base+'/v1','复制地址');
+    }
+    if (selected.anthropic) {
+      list.append(el('small','Claude Code · ANTHROPIC_BASE_URL'));
+      const url = base+'/anthropic';
+      copyRow(url,'复制地址');
+      copyRow(/Win/.test(navigator.platform) ? `$env:ANTHROPIC_BASE_URL='${url}'; claude` : `ANTHROPIC_BASE_URL=${url} claude`, '复制命令');
+    }
+  }
+}
+async function vault(op) {
+  if (blocked()) return;
+  const node = selected.id, name = storageName(node), generation = lifetime;
+  const pass = $('pass').value, key = session().key;
+  if (op === 'save' && !validKey(key)) { toast('请输入不含空格的有效密钥。'); $('key').focus(); return; }
+  if ((op === 'save' && ([...pass.trim()].length < 12 || pass.trim() === key)) || (op === 'unlock' && !pass)) {
+    toast(op === 'save' ? '请使用至少 12 个字符且不同于密钥的口令。' : '请输入本地加密口令。');
+    $('pass').focus();
+    return;
+  }
+  $('pass').value = '';
+  vaultBusy = true;
+  renderRail(); renderVault();
+  try {
+    if (op === 'legacy') {
+      const value = await invoke('legacy_key',{node});
+      if (generation !== lifetime) return;
+      if (!validKey(value)) throw Error();
+      setKey(value);
+      toast('已临时导入。如需保留，请另行加密保存。');
+      return;
+    }
+    const record = localStorage.getItem(name);
+    if (op === 'delete') {
+      if (!await ask('删除本地密钥？', `将删除 ${selected.name} 的加密记录并清空输入和对话。无法撤销。`)) return;
+    } else if (op === 'save' && record !== null && !await ask('覆盖已保存的密钥？','旧密钥及口令将无法恢复。')) return;
+    const result = op === 'save' ? await seal(name,pass,key) : op === 'unlock' ? await unseal(name,pass,record) : null;
+    if (generation !== lifetime) return;
+    if (localStorage.getItem(name) !== record) { toast('记录已更改，请重试。'); return; }
+    if (op === 'save') { localStorage.setItem(name,result); toast('已在本机加密保存'); }
+    else if (op === 'unlock') { setKey(result); toast('已解锁'); }
+    else { localStorage.removeItem(name); setKey(''); toast('已删除本地记录'); }
+  } catch {
+    toast(op === 'legacy' ? '旧版钥匙串无记录或未获授权。' : op === 'unlock' ? '解锁失败，请检查口令和加密记录。' : '操作失败，请检查本机存储权限和空间。');
+  } finally {
+    vaultBusy = false;
+    navigate(page);
+  }
+}
+$('key').oninput = () => { if (!blocked()) setKey($('key').value.trim()); };
+$('mask').onclick = () => {
+  const hide = $('key').type === 'text';
+  $('key').type = hide ? 'password' : 'text';
+  $('mask').textContent = hide ? '显示' : '隐藏';
+};
+$('forget').onclick = () => { setKey(''); renderAccess(); $('key').focus(); };
+$('save-key').onclick = () => vault('save');
+$('unlock').onclick = () => vault('unlock');
+$('delete-key').onclick = () => vault('delete');
+$('legacy').onclick = () => vault('legacy');
+
+function needKey() {
+  navigate('access');
+  toast('请先输入或解锁当前服务商的 API Key。');
+  $('key').focus();
+}
+function selectModel(raw) {
+  if (blocked() || !selected.enabled) return;
+  const model = raw.trim();
+  if (!validKey(session().key)) { needKey(); return; }
+  if (!model || model.length > 512 || /[\r\n\0]/.test(model)) {
+    toast('请输入有效的模型 ID。'); $('manual').focus(); return;
+  }
+  channel().model = channel().manual = model;
+  navigate('chat');
+  $('draft').focus();
+}
+function renderModels() {
+  const c = channel();
+  $('manual').value = c.manual;
+  $('search').value = c.search;
+  $('query').disabled = blocked() || !!c.loading || !selected.enabled;
+  $('query').textContent = c.loading ? '正在查询…' : c.ids ? '刷新目录' : '查询模型';
+  $('use').disabled = blocked() || !selected.enabled;
+  const matches = (c.ids || []).filter(id => id.toLowerCase().includes(c.search.trim().toLowerCase()));
+  const note = !session().key ? '请先配置密钥。' : c.ids ? `${matches.length} / ${c.ids.length} 个模型` : '点击「查询模型」获取目录。';
+  $('catalog-note').textContent = c.loading ? '正在读取目录…' : c.error || note;
+  $('more').hidden = matches.length <= c.limit;
+  $('catalog').replaceChildren(...matches.slice(0,c.limit).map(id => {
+    const item = el('div','',id === c.model ? 'card selected' : 'card');
+    const row = el('div','','row');
+    const choose = action(id === c.model ? '继续对话' : '对话 →', () => selectModel(id), 'push');
+    choose.disabled = blocked();
+    row.append(copyButton(id,'复制 ID'),choose);
+    item.append(el('code',id),row);
+    return item;
+  }));
+}
+function requestArgs() {
+  return {node:selected.id, anthropic:session().wire === 'anthropic', key:session().key};
+}
+function requestError(error, fallback) {
+  const code = String(error).match(/\b(401|403|404|429)\b/)?.[1];
+  return ({401:'密钥无效，请核对服务商。',403:'账户权限不足。',404:'该协议或模型不可用。',429:'请求过于频繁，请稍后重试。'})[code] || fallback;
+}
+async function queryModels() {
+  const c = channel();
+  if (blocked() || c.loading || !selected.enabled) return;
+  if (!validKey(session().key)) { needKey(); return; }
+  const args = requestArgs();
+  c.loading = true;
+  c.search = c.error = '';
+  c.limit = 60;
+  navigate('models');
+  try {
+    const ids = await invoke('models', args);
+    if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim() || id.includes(args.key))) throw Error();
+    c.ids = [...new Set(ids)].sort();
+  } catch (e) {
+    c.ids = null;
+    c.error = requestError(e,'查询失败，请检查服务商和协议，或手动填写模型 ID。');
+  } finally {
+    c.loading = false;
+    // A key change invalidates the channel rather than reusing its results.
+    if (page === 'models' && c === channel()) renderModels();
+  }
+}
+$('query').onclick = $('discover').onclick = queryModels;
+$('choose').onclick = $('to-models').onclick = () => navigate('models');
+$('search').oninput = () => { channel().search = $('search').value; channel().limit = 60; renderModels(); };
+$('more').onclick = () => { channel().limit += 60; renderModels(); };
+$('manual').oninput = () => { channel().manual = $('manual').value; };
+$('use').onclick = () => selectModel($('manual').value);
+$('manual').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) $('use').click(); };
+
+// Only completed pairs enter history. A failed/cancelled request retains the
+// draft for retry, without sending the partial answer on the next turn.
+function message(role, content, copy = true) {
+  const wrapper = el('div','',`message ${role}`);
+  const label = el('div','','row');
+  label.append(el('small',role === 'user' ? '我' : channel().model));
+  if (copy) label.append(copyButton(content));
+  const body = el('p',content);
+  wrapper.append(label, body);
+  $('messages').append(wrapper);
+  return body;
+}
+function bottom() { $('conversation').scrollTop = $('conversation').scrollHeight; }
+function chatControls() {
+  const t = thread();
+  const ready = validKey(session().key) && !!channel().model && selected.enabled;
+  $('send').disabled = blocked() || !ready || !t.draft.trim();
+  $('send').hidden = !!pendingChat;
+  $('stop').hidden = !pendingChat;
+  $('stop').disabled = !!pendingChat?.cancelled;
+  $('draft').disabled = !!pendingChat || !ready;
+  $('draft').placeholder = ready ? '输入消息…' : '配置密钥并选择模型后，即可开始对话';
+  $('clear-chat').disabled = blocked() || !(t.messages.length || t.draft);
+  $('choose').disabled = blocked();
+  $('chat-note').textContent = pendingChat ? (pendingChat.cancelled ? '正在停止…' : '正在回答…') :
+    t.note || (mac ? '⌘ + Enter 发送' : 'Ctrl + Enter 发送');
+}
+function renderChat() {
+  const c = channel(), t = thread();
+  const keyed = validKey(session().key);
+  $('choose').textContent = c.model || '选择模型';
+  $('choose').title = c.model;
+  $('welcome').hidden = !!t.messages.length || !!pendingChat;
+  $('hint').textContent = !keyed ? `先为 ${selected.name} 配置密钥，再选择模型。` : !c.model ?
+    '从模型中心选择一个模型，或直接输入模型 ID。' : `消息将发送至 ${selected.name} · ${c.model}`;
+  $('start').textContent = keyed ? '前往模型中心 →' : '配置 API Key →';
+  $('start').hidden = keyed && !!c.model;
+  $('start').disabled = blocked();
+  $('messages').replaceChildren();
+  for (const entry of t.messages) message(entry.role,entry.content);
+  if (pendingChat) {
+    message('user',pendingChat.content);
+    pendingChat.body = message('assistant',pendingChat.answer || '正在等待回复…',false);
+  }
+  $('draft').value = pendingChat ? '' : t.draft;
+  chatControls();
+  bottom();
+}
+async function send() {
+  const t = thread(), content = t.draft.trim(), model = channel().model;
+  if (blocked() || !content || !model || !validKey(session().key) || !selected.enabled) return;
+  const messages = [...t.messages,{role:'user',content}];
+  const request = {content, answer:'', cancelled:false};
+  pendingChat = request;
+  navigate('chat');
+  try {
+    const onText = new Channel();
+    onText.onmessage = chunk => {
+      if (pendingChat !== request || request.cancelled || typeof chunk !== 'string') return;
+      request.answer += chunk;
+      if (!request.body) return;
+      const box = $('conversation');
+      const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 70;
+      request.body.textContent = request.answer;
+      if (follow) bottom();
+    };
+    await invoke('chat',{...requestArgs(), model, messages, onText});
+    if (pendingChat !== request || request.cancelled) return;
+    if (!request.answer) throw Error();
+    t.messages = [...messages,{role:'assistant',content:request.answer}];
+    t.draft = t.note = '';
+  } catch (e) {
+    t.note = requestError(e,'回复中断，请检查密钥、协议和模型权限。');
+  } finally {
+    if (request.cancelled) t.note = '已停止，本轮未加入上下文。';
+    if (pendingChat === request) {
+      pendingChat = null;
+      navigate(page);
+      if (page === 'chat') $('draft').focus();
+    }
+  }
+}
+$('start').onclick = () => {
+  if (validKey(session().key)) navigate('models');
+  else { navigate('access'); $('key').focus(); }
+};
+$('draft').oninput = () => { thread().draft = $('draft').value; chatControls(); };
+$('draft').onkeydown = e => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); send(); }
+};
+$('send').onclick = send;
+$('stop').onclick = async () => {
+  const request = pendingChat;
+  if (!request || request.cancelled) return;
+  request.cancelled = true;
+  chatControls();
+  try { await invoke('cancel'); }
+  catch { toast('停止请求失败，本轮不会加入上下文。'); }
+};
+$('clear-chat').onclick = async () => {
+  if (!blocked() && await ask('清空当前对话？','当前模型的对话与草稿将被清除。')) {
+    channel().threads.delete(channel().model);
+    renderChat();
+  }
+};
+
+let metrics, checking = false;
+function renderMetrics() {
+  const fmt = (n,unit='ms') => Number.isFinite(n) && n > 0 ? `${n.toFixed(1)} ${unit}` : '—';
+  $('metrics').replaceChildren(...providers.map(p => {
+    const card = el('article','','card'), heading = el('div','','row');
+    heading.append(el('h3',p.name),el('span',!p.enabled?'已停用':p.keepalive?'自动保活':'保活关闭','tag push'));
+    card.append(heading,el('small',p.id));
+    if (!p.enabled) return card;
+    const m = metrics?.routes?.[p.id], probe = metrics?.probes?.[p.id];
+    const list = el('dl');
+    for (const [name,value] of [
+      ['请求数',metrics ? m?.requests || 0 : '—'],['流式样本',metrics ? m?.samples || 0 : '—'],
+      ['首文本延迟',fmt(m?.ttft_ms)],['输出 Token',m?.tokens || '—'],['生成速度',fmt(m?.tokens_per_second,'t/s')],
+      ['连接池延迟',probe?.error || fmt(probe?.warm_ms)],['冷直连延迟',fmt(probe?.cold_ms)],['传输协议',probe?.protocol || '—']
+    ]) list.append(el('dt',name),el('dd',value));
+    card.append(list);
+    return card;
+  }));
+}
+async function refresh() {
+  if (checking) return;
+  checking = true;
+  try {
+    metrics = await invoke('metrics');
+    $('online').textContent = '本地网关在线';
+    $('online').className = 'connected';
+    $('updated').textContent = '更新于 ' + new Date().toLocaleTimeString();
+  } catch {
+    metrics = null;
+    $('online').textContent = '网关连接中断';
+    $('online').className = '';
+    $('updated').textContent = '正在重试，请检查本机网关。';
+  } finally {
+    checking = false;
+    if (page === 'monitor') renderMetrics();
+  }
+}
+$('probe').onclick = async () => {
+  $('probe').disabled = true;
+  $('probe').textContent = '正在测速…';
+  try { await invoke('probe'); await refresh(); }
+  catch { toast('测速暂不可用，请稍后再试。'); }
+  finally { $('probe').disabled = false; $('probe').textContent = '服务商测速'; }
+};
+async function autostart(enabled = null) {
+  const toggle = $('autostart');
+  toggle.disabled = true;
+  try {
+    toggle.checked = await invoke('autostart',{enabled});
+    $('auto-note').textContent = toggle.checked ? '已开启登录自启。' : '登录后不会自动启动。';
+    toggle.disabled = false;
+  } catch {
+    if (enabled !== null) { toggle.checked = !enabled; toggle.disabled = false; }
+    $('auto-note').textContent = '无法读取或修改登录项，请检查系统权限。';
+  }
+}
+$('autostart').onchange = () => autostart($('autostart').checked);
+$('quit').onclick = async () => {
+  if (await ask('退出 TurboDesk？','内置网关将停止，独立常驻服务不受影响。未保存的密钥和对话将清空。')) {
+    try { await invoke('quit'); } catch { toast('退出失败，请稍后重试。'); }
+  }
+};
+function clearMemory() {
+  lifetime++;
+  sessions.clear();
+  if (pendingChat) invoke('cancel').catch(() => {});
+  pendingChat = null;
+  for (const id of ['key','pass','draft','search','manual']) $(id).value = '';
+  $('messages').replaceChildren();
+  $('catalog').replaceChildren();
+  navigate(page);
+}
+$('lock-all').onclick = async () => {
+  if (!blocked() && await ask('清空所有临时数据？','将清除全部密钥输入、目录和对话。已保存的密文不会删除。')) {
+    clearMemory(); toast('已清空临时数据');
+  }
+};
+window.addEventListener('pagehide',clearMemory);
+window.addEventListener('storage',() => { if (page === 'access') renderVault(); });
+navigate('chat');
+settings();
+refresh();
+setInterval(refresh,3000);
+autostart();

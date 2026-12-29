@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type mock func(*http.Request) (*http.Response, error)
@@ -41,7 +45,7 @@ func TestClaudeCodeRoutes(t *testing.T) {
 	}
 }
 
-func TestDashboardModelQueries(t *testing.T) {
+func TestClientModelQueries(t *testing.T) {
 	hosts := map[string]string{"crs": "one.example", "ohmytoken": "two.example"}
 	for name, host := range hosts {
 		for _, protocol := range []string{"", "/anthropic"} {
@@ -71,11 +75,13 @@ func TestDashboardModelQueries(t *testing.T) {
 				method, origin string
 				code           int
 			}{
-				{"GET", "http://" + addr, 200}, {"GET", "https://other.example", 403}, {"POST", "http://" + addr, 403},
+				{"GET", "", 200}, {"GET", "http://" + addr, 403}, {"GET", "https://other.example", 403}, {"POST", "http://" + addr, 403},
 			} {
 				r := httptest.NewRequest(tc.method, path, nil)
 				r.Host, r.Header = addr, headers.Clone()
-				r.Header.Set("Origin", tc.origin)
+				if tc.origin != "" {
+					r.Header.Set("Origin", tc.origin)
+				}
 				r.Header.Set("Cookie", "local=only")
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, r)
@@ -87,6 +93,88 @@ func TestDashboardModelQueries(t *testing.T) {
 				t.Fatal("unexpected upstream requests", calls)
 			}
 		}
+	}
+}
+
+func TestAPIOnly(t *testing.T) {
+	h := gateway(nil, nil)
+	for _, path := range []string{"/", "/dashboard", "/session.js", "/desktop", "/desktop/session", "/desktop/open", "/desktop/stop"} {
+		for _, method := range []string{"GET", "POST"} {
+			r := httptest.NewRequest(method, path, nil)
+			r.Host = addr
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 404 || w.Header().Get("Location") != "" {
+				t.Errorf("old UI route %s %s: %d", method, path, w.Code)
+			}
+		}
+	}
+	for _, path := range []string{"/healthz", "/metrics", "/providers", "/probe"} {
+		method, want := "GET", 200
+		if path == "/probe" {
+			method, want = "POST", 204
+		}
+		for _, headers := range []http.Header{nil, {"Origin": {"http://" + addr}}, {"Origin": {"null"}}, {"Sec-Fetch-Site": {"none"}}} {
+			r := httptest.NewRequest(method, path, nil)
+			r.Host, r.Header = addr, headers
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if headers != nil {
+				if w.Code != 403 {
+					t.Errorf("browser access to %s: %d", path, w.Code)
+				}
+				continue
+			}
+			if w.Code != want || (want == 200 && !json.Valid(w.Body.Bytes())) {
+				t.Fatalf("client access to %s: %d %s", path, w.Code, w.Body.String())
+			}
+			if path == "/healthz" {
+				var health map[string]any
+				if json.Unmarshal(w.Body.Bytes(), &health) != nil || health["service"] != "ai-turbo-proxy" || health["ok"] != true || health["desktop_version"] != "0.4.0" {
+					t.Errorf("unexpected health response: %s", w.Body.String())
+				}
+			}
+		}
+	}
+}
+
+func TestSidecarEOF(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	in, owner := io.Pipe()
+	defer owner.Close()
+	defer in.Close()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go watchOwner(in, stop)
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, listener, gateway(nil, nil)) }()
+	client := http.Client{Transport: &http.Transport{}, Timeout: 3 * time.Second}
+	defer client.CloseIdleConnections()
+	req, err := http.NewRequest("GET", "http://"+listener.Addr().String()+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = addr
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatal("sidecar not available")
+	}
+	owner.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("sidecar did not shut down on stdin EOF")
 	}
 }
 

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TurboDesk</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <svg viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="tile" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#3e40cc"/><stop offset=".62" stop-color="#3863e8"/><stop offset="1" stop-color="#2ad6c5"/></linearGradient></defs><rect width="40" height="40" rx="12" fill="url(#tile)"/><path fill="#8dffed" d="M3 29Q20 25 35 15Q30 28 3 29"/><path fill="white" d="M6 16L11 10L35 8L30 14L25 15L14 33L17 16Z"/></svg>
+      TurboDesk
+    </div>
+    <nav aria-label="工作区">
+      <button id="nav-chat" aria-current="page"><svg viewBox="0 0 24 24"><path d="M8 19l-5 3 1-6a9 9 0 1 1 4 3Z M8 10h8M8 14h5"/></svg>对话</button>
+      <button id="nav-access"><svg viewBox="0 0 24 24"><path d="M9 11a6 6 0 1 1 4 4l-3 3H7v3H3v-4Z"/><circle cx="16" cy="8" r="1"/></svg>服务商与密钥</button>
+      <button id="nav-models"><svg viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg>模型中心</button>
+      <button id="nav-monitor"><svg viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>监控</button>
+      <button id="nav-options"><svg viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>设置</button>
+    </nav>
+    <div class="side-label row"><span>服务商</span><button id="add" title="最多添加 32 个自定义服务商" disabled>＋ 添加</button></div>
+    <div id="nodes" aria-label="选择服务商"></div>
+    <button id="gateway"><span id="online">正在连接网关</span><code>127.0.0.1:8787</code></button>
+  </aside>
+  <main>
+    <header class="row">
+      <h1 id="title">对话</h1>
+      <div id="route" class="row">
+        <button id="current" class="plain" title="管理服务商"></button>
+        <div class="segmented" role="group" aria-label="请求协议"><button id="wire-openai">OpenAI</button><button id="wire-anthropic">Anthropic</button></div>
+      </div>
+      <button id="probe" class="primary" hidden>服务商测速</button>
+    </header>
+    <div id="issue" class="alert row" hidden><span>服务商配置读取失败，请检查本地配置。</span><button id="retry">重新读取</button></div>
+    <div id="inactive" class="alert row" hidden>该服务商已停用。<button id="enable">前往启用</button></div>
+    <section id="chat">
+      <div class="row chat-tools"><button id="choose">选择模型</button><small>记录仅保留在本次运行中</small><button class="plain push" id="clear-chat">清空对话</button></div>
+      <div id="conversation">
+        <div id="welcome">
+          <svg viewBox="0 0 130 92" aria-hidden="true">
+            <defs><linearGradient id="spark" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#604ee8"/><stop offset=".6" stop-color="#3388f4"/><stop offset="1" stop-color="#21d6b3"/></linearGradient></defs>
+            <g transform="rotate(-18 65 50)" stroke="url(#spark)" fill="none"><ellipse cx="65" cy="50" rx="58" ry="15" opacity=".35"/><ellipse cx="65" cy="50" rx="48" ry="11" opacity=".6"/></g>
+            <path d="M61 10Q66 41 96 46Q66 51 61 82Q56 51 26 46Q56 41 61 10Z" fill="url(#spark)"/>
+            <path fill="#22c7b4" d="M93 5Q94 16 105 17Q94 18 93 29Q92 18 81 17Q92 16 93 5Z"/><circle cx="25" cy="69" r="3.5" fill="#7764ff"/>
+          </svg>
+          <h2>今天想聊点什么？</h2>
+          <p id="hint"></p>
+          <button class="primary" id="start"></button>
+        </div>
+        <div id="messages" role="log" aria-label="对话记录"></div>
+      </div>
+      <div class="composer card">
+        <textarea rows="3" id="draft" aria-label="消息" placeholder="输入消息…" spellcheck="false" autocomplete="off"></textarea>
+        <div class="row"><small id="chat-note" role="status"></small><button class="primary push" id="send">发送 ↑</button><button id="stop" class="danger push" hidden>停止生成</button></div>
+      </div>
+      <small class="foot">发送时会附带当前对话的历史消息，可能产生费用。</small>
+    </section>
+    <section id="access" class="scroll" hidden>
+      <div class="row wrap"><h2 id="provider-name"></h2><span class="tag" id="kind"></span><button class="push" id="edit">编辑服务商</button><button id="reload" class="plain">重新读取</button></div>
+      <small id="identity"></small>
+      <article class="card">
+        <div class="row"><h3>API Key</h3><span id="saved" class="tag"></span><button id="legacy" class="plain push" hidden>从旧版钥匙串导入</button></div>
+        <div class="row"><input type="text" id="key" class="mono" aria-label="API Key" placeholder="粘贴当前服务商的密钥" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="8192"><button id="mask">隐藏</button><button id="forget" class="plain">清空</button></div>
+        <small>默认明文显示，不自动保存。更换或清空密钥会清除该服务商的对话和模型目录。</small>
+        <div class="row wrap"><button class="primary" id="discover">查询模型 →</button><button id="to-models">手动指定模型</button></div>
+        <div class="divider"></div>
+        <label for="pass">本地加密口令</label>
+        <div class="row wrap"><input id="pass" type="password" placeholder="至少 12 个字符，不能与 API Key 相同" autocomplete="new-password" spellcheck="false"><button id="unlock" hidden>解锁</button><button id="save-key">加密保存</button><button class="danger" id="delete-key" hidden>删除记录</button></div>
+        <small id="vault-note" role="status">口令不上传、不保存，忘记后无法找回。重启应用后需手动解锁。</small>
+      </article>
+      <article class="card">
+        <h3>接入其他客户端</h3>
+        <div id="endpoints"></div>
+        <small>外部客户端需自行填写对应服务商的密钥。Claude Code 请先配置 ANTHROPIC_API_KEY 或 ANTHROPIC_AUTH_TOKEN，无需在地址后追加 /v1。</small>
+      </article>
+    </section>
+    <section id="models" class="scroll" hidden>
+      <div class="row"><input type="search" id="search" aria-label="筛选模型" placeholder="搜索模型 ID" autocomplete="off" spellcheck="false"><button class="primary" id="query">查询模型</button></div>
+      <article class="card">
+        <label for="manual">指定模型 ID</label>
+        <div class="row"><input id="manual" placeholder="粘贴模型 ID，或从下方目录选择" autocomplete="off" spellcheck="false" maxlength="512"><button id="use">进入对话 →</button></div>
+        <small>只查询当前服务商和协议，不调用模型。目录中的模型可能需要额外权限。</small>
+      </article>
+      <div class="row"><h3>可用目录</h3><small id="catalog-note" role="status"></small></div>
+      <div id="catalog" class="grid"></div>
+      <button id="more" hidden>显示更多</button>
+    </section>
+    <section id="monitor" class="scroll" hidden>
+      <div class="row wrap"><h2>网关运行状态</h2><small class="push" id="updated"></small></div>
+      <div id="metrics" class="grid"></div>
+      <small>每 3 秒刷新。测速仅发送匿名 HEAD 请求，不调用模型。首文本延迟和生成速度来自流式回复，破折号表示暂无数据。</small>
+    </section>
+    <section id="options" class="scroll" hidden>
+      <article class="card"><h3>启动与退出</h3>
+        <label class="row" for="autostart">登录系统时启动 TurboDesk<input class="push" type="checkbox" id="autostart" disabled></label>
+        <small id="auto-note" role="status"></small>
+        <div class="divider"></div>
+        <div class="row wrap"><span>关闭窗口会收至托盘。退出将停止内置网关，独立常驻服务不受影响。</span><button class="danger push" id="quit">退出 TurboDesk</button></div>
+      </article>
+      <article class="card"><h3>隐私与存储</h3>
+        <p>对话和临时密钥仅保留在内存中。加密保存的密钥只在本机可用，按服务商单独管理。</p>
+        <div><button id="lock-all">清空所有临时密钥与对话</button></div>
+      </article>
+      <small>TurboDesk · v0.4.0</small>
+    </section>
+  </main>
+  <dialog id="editor" aria-labelledby="edit-title">
+    <h2 id="edit-title">添加服务商</h2>
+    <label id="preset-label">快速预设<select id="preset"></select></label>
+    <label>服务商名称<input id="name" autocomplete="off" placeholder="例如：工作账号" maxlength="60"></label>
+    <label>OpenAI 兼容 · Base URL<input id="openai" placeholder="https://api.example.com/v1" spellcheck="false" autocomplete="off" maxlength="2048"></label>
+    <label>Anthropic · Base URL<input id="anthropic" placeholder="https://api.example.com" spellcheck="false" autocomplete="off" maxlength="2048"></label>
+    <small>至少填写一个可信的公网 HTTPS 地址，不要填写密钥。两个协议共用密钥，域名必须相同。添加后地址不可修改。</small>
+    <div class="row"><label class="row"><input type="checkbox" id="enabled">启用服务商</label><label class="row"><input type="checkbox" id="keepalive">后台保活</label><small>定期发起匿名 HEAD 请求</small></div>
+    <p id="editor-error" class="error" role="alert"></p>
+    <div class="row"><button class="danger" id="delete-provider">删除服务商</button><button class="push" id="dismiss">取消</button><button class="primary" id="apply">保存</button></div>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="question"><h2 id="question"></h2><p id="detail"></p><div class="row"><button class="push" id="no" autofocus>取消</button><button id="yes" class="danger">确认</button></div></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

@@ -1,0 +1,165 @@
+// No browser, Tauri install, network, OS keychain or personal data needed.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { webcrypto as crypto, randomUUID } from 'node:crypto';
+
+const read = file => readFileSync(new URL(`../ui/${file}`,import.meta.url),'utf8');
+const source = read('app.js'), html = read('index.html');
+class Element {
+  constructor() { this.children = []; this.value = this.textContent = ''; }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+  setAttribute(key,value) { this[key] = value; }
+  focus() {}
+  click() { if (!this.disabled) return this.onclick(); }
+  showModal() { this.open = true; }
+  close(value) { this.open = false; this.returnValue = value; this.onclose?.(); }
+  input(value) { this.value = value; this.oninput?.(); }
+}
+const tick = () => new Promise(resolve => setImmediate(resolve));
+async function setup(mock = {}, platform = 'Linux') {
+  const elements = new Map(), store = new Map(), calls = [], events = {};
+  for (const [attrs,id] of html.matchAll(/<[^>]*?\bid="([^"]+)"[^>]*>/g)) {
+    assert.ok(!elements.has(id),`Duplicate element: ${id}`);
+    elements.set(id,Object.assign(new Element(),{hidden:attrs.includes(' hidden'),disabled:attrs.includes(' disabled'),type:attrs.match(/type="(.*?)"/)?.[1]}));
+  }
+  const get = id => { assert.ok(elements.has(id),`Missing element: ${id}`); return elements.get(id); };
+  const commands = {
+    settings: () => ({version:'v1',providers:[]}), autostart: ({enabled}) => !!enabled,
+    metrics: () => ({routes:{crs:{requests:3}},probes:{crs:{warm_ms:10}}}),
+    ...mock
+  };
+  const invoke = async (name,args) => {
+    calls.push({name,args});
+    assert.ok(commands[name],`Unexpected IPC: ${name}`);
+    return commands[name](args);
+  };
+  const window = {__TAURI__:{core:{invoke,Channel:class {}}},crypto,addEventListener:(name,cb) => {events[name]=cb;}};
+  const context = {window,navigator:{platform},document:{getElementById:get,createElement:()=>new Element()},
+    crypto, TextEncoder, TextDecoder, URL, atob, btoa, setInterval(){}, setTimeout(){}, clearTimeout(){},
+    localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}};
+  runInNewContext(source,context,{filename:'app.js'});
+  await tick();
+  return {get,calls,store,events,click:id=>get(id).click(),input:(id,value)=>get(id).input(value)};
+}
+
+test('local assets and text-only rendering; only Tauri command transport', () => {
+  assert.doesNotMatch(html,/(src|href)="(?:https?:|\/\/)|\son\w+=/i);
+  assert.doesNotMatch(read('style.css'),/@import|url\(https?:/i);
+  assert.doesNotMatch(source,/\b(fetch|XMLHttpRequest|WebSocket|EventSource|innerHTML|outerHTML|sessionStorage|eval)\b/);
+  assert.match(html,/type="text" id="key"/);
+});
+
+test('per-node WebCrypto vault roundtrip, wrong node, deletion and explicit macOS import', async () => {
+  const secret = randomUUID(), phrase = randomUUID();
+  const {get,click,input,calls,store} = await setup({legacy_key:()=>secret},'MacIntel');
+  click('nav-access');
+  assert.equal(get('legacy').hidden,false);
+  assert.ok(!calls.some(c=>c.name==='legacy_key'));
+  await click('legacy');
+  assert.equal(get('key').value,secret);
+  assert.equal(store.size,0);
+  input('pass',phrase);
+  await click('save-key');
+  const name = 'turbodesk:v1:crs', record = store.get(name);
+  assert.equal(JSON.parse(record).v,1);
+  assert.ok(!record.includes(secret) && !record.includes(phrase));
+  assert.ok(!JSON.stringify(calls).includes(phrase));
+  assert.equal(get('pass').value,'');
+  click('forget');
+  store.set('turbodesk:v1:ohmytoken',record);
+  get('nodes').children[1].click();
+  input('pass',phrase); await click('unlock');
+  assert.equal(get('key').value,'');
+  get('nodes').children[0].click();
+  input('pass',phrase); await click('unlock');
+  assert.equal(get('key').value,secret);
+  const deleting = click('delete-key'); click('yes'); await deleting;
+  assert.equal(get('key').value,'');
+  assert.ok(!store.has(name));
+});
+
+test('model discovery, filter, streaming history, cancellation and isolation', async () => {
+  const requests = [];
+  let finish;
+  const {get,click,input,events} = await setup({
+    models: ({node,anthropic}) => node==='crs' && anthropic ? ['alpha','beta','beta'] : [],
+    chat: args => {
+      requests.push(args);
+      args.onText.onmessage('回复');
+      args.onText.onmessage('完成');
+      if (requests.length===2) return new Promise(resolve=>{finish=resolve;});
+    },cancel:()=>finish()
+  });
+  click('nav-access');
+  assert.equal(get('legacy').hidden,true);
+  input('key',randomUUID()); click('wire-anthropic');
+  await click('discover');
+  assert.equal(get('catalog').children.length,2);
+  input('search','BET');
+  assert.equal(get('catalog').children.length,1);
+  get('catalog').children[0].children[1].children[1].click();
+  input('draft','一'); await click('send');
+  assert.equal(requests[0].model,'beta');
+  assert.equal(requests[0].anthropic,true);
+  input('draft','二'); const pending = click('send');
+  assert.equal(get('stop').hidden,false);
+  assert.equal(get('messages').children.at(-1).children[1].textContent,'回复完成');
+  await click('stop'); await pending;
+  requests[1].onText.onmessage('过期回复');
+  input('draft','三'); await click('send');
+  assert.deepEqual(Array.from(requests[2].messages,m=>m.content),['一','回复完成','三']);
+  click('wire-openai');
+  assert.equal(get('messages').children.length,0);
+  click('nav-models'); input('manual','manual-id'); click('use');
+  input('draft','四'); await click('send');
+  assert.equal(requests[3].messages.length,1);
+  assert.equal(requests[3].model,'manual-id');
+  click('nav-access'); input('key',randomUUID()); click('wire-anthropic'); click('nav-chat');
+  assert.equal(get('messages').children.length,0);
+  events.pagehide(); click('nav-access');
+  assert.equal(get('key').value,'');
+});
+
+test('a late model response never reappears after the key changes', async () => {
+  let complete;
+  const {get,click,input} = await setup({models:()=>new Promise(resolve=>{complete=resolve;})});
+  click('nav-access'); input('key',randomUUID()); const pending = click('discover');
+  click('nav-access'); input('key',randomUUID()); click('nav-models');
+  complete(['obsolete']); await pending;
+  assert.equal(get('catalog').children.length,0);
+});
+
+test('versioned provider edits, validation, presets, copy and operational IPC', async () => {
+  let providers = [], version = 0;
+  const {get,click,input,calls} = await setup({
+    settings:({change})=>{
+      if (change) {
+        assert.equal(change.version,String(version++));
+        const {action,version:ignored,...p} = change;
+        if (action==='add') providers = [{...p,id:'api-local'}];
+        if (action==='update') providers = [{...providers[0],...p}];
+        if (action==='delete') providers = [];
+      }
+      return {version:String(version),providers};
+    },copy:()=>{},probe:()=>{}
+  });
+  click('add'); input('name','Test'); input('openai','https://one.example/v1'); input('anthropic','https://two.example');
+  await click('apply'); assert.equal(version,0);
+  get('preset').value='1'; get('preset').onchange(); await click('apply');
+  assert.equal(get('provider-name').textContent,'DeepSeek');
+  await get('endpoints').children[1].children[1].click();
+  assert.equal(calls.at(-1).args.text,'http://127.0.0.1:8787/api-local/v1');
+  click('edit'); input('name','renamed'); get('enabled').checked = get('keepalive').checked = false;
+  await click('apply'); assert.equal(get('provider-name').textContent,'renamed');
+  assert.equal(get('key').disabled,true); assert.equal(providers[0].keepalive,false);
+  click('edit'); const deleting = click('delete-provider'); click('yes'); await deleting;
+  assert.equal(get('nodes').children.length,2);
+  click('nav-monitor'); await click('probe');
+  assert.equal(get('metrics').children.length,2);
+  assert.ok(calls.some(c=>c.name==='probe'));
+  click('nav-options'); get('autostart').checked=true; await get('autostart').onchange();
+  assert.equal(calls.at(-1).args.enabled,true);
+});

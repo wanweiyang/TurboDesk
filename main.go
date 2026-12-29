@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -44,8 +43,7 @@ func route(name, prefix string, target *url.URL, transport http.RoundTripper) ht
 			}
 		},
 		ModifyResponse: func(res *http.Response) error {
-			// API responses share the dashboard origin. Never allow active
-			// documents from upstreams to run in that origin.
+			// Never let upstreams serve active documents on the loopback origin.
 			res.Header.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 			res.Header.Set("X-Content-Type-Options", "nosniff")
 			res.Header.Del("Clear-Site-Data")
@@ -155,7 +153,7 @@ func makeTable(hosts map[string]string, items []provider, tr, custom http.RoundT
 		}
 		_ = json.NewEncoder(w).Encode(entries)
 	})
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/dashboard", 302) })
+	mux.HandleFunc("GET /metrics", metrics)
 	mux.HandleFunc("POST /probe", func(w http.ResponseWriter, r *http.Request) {
 		if !measure(r.Context(), targets, true) {
 			http.Error(w, "busy", 429)
@@ -165,16 +163,15 @@ func makeTable(hosts map[string]string, items []provider, tr, custom http.RoundT
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintln(w, `{"service":"ai-turbo-proxy","ok":true}`)
+		fmt.Fprintln(w, `{"service":"ai-turbo-proxy","ok":true,"desktop_version":"0.4.0"}`)
 	})
-	registerPanel(mux)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		allowed := origin == "" || (origin == "http://"+addr && (r.URL.Path == "/probe" || r.URL.Path == "/providers" || browserRequest(r, targets)))
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-		if r.Host != addr || !allowed || r.URL.IsAbs() || strings.Contains(r.URL.Path, "..") || r.URL.RawPath != "" {
+		// Browsers can omit Origin on GETs, including top-level navigations.
+		browser := r.Header.Values("Origin") != nil || r.Header.Values("Sec-Fetch-Site") != nil
+		if r.Host != addr || browser || r.URL.IsAbs() || strings.Contains(r.URL.Path, "..") || r.URL.RawPath != "" {
 			http.Error(w, "invalid local request", 403)
 			return
 		}
@@ -183,42 +180,29 @@ func makeTable(hosts map[string]string, items []provider, tr, custom http.RoundT
 	return &routingTable{handler, targets}
 }
 
-func browserRequest(r *http.Request, hosts map[string]probeTarget) bool {
-	name, path, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	if !ok || hosts[name].host == "" {
-		return false
-	}
-	if r.Method == http.MethodPost && strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]) == "application/json" {
-		return path == "v1/chat/completions" || path == "anthropic/v1/messages"
-	}
-	return r.Method == http.MethodGet && (path == "v1/models" || path == "anthropic/v1/models")
-}
-
 var routes = map[string]string{"crs": "crs.0w0ai.com", "ohmytoken": "api.ohmytoken.com"}
 
 func main() {
-	portable := runtime.GOOS == "windows" || runtime.GOOS == "linux"
-	mode := ""
-	if len(os.Args) > 1 {
-		mode = os.Args[1]
-	}
-	if mode != "" && mode != "--background" && mode != "--stop" {
-		log.Fatal("Usage: TurboDesk [--background|--stop]")
-	}
-	if portable && mode == "--stop" {
-		if err := control("stop"); err != nil {
-			reportError(err)
+	var owner io.Reader
+	switch {
+	case len(os.Args) == 2 && os.Args[1] == "--settings":
+		if err := settings(os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
 		}
 		return
+	case len(os.Args) == 2 && os.Args[1] == "--sidecar":
+		owner = os.Stdin
+	case len(os.Args) == 1 || len(os.Args) == 2 && os.Args[1] == "--background":
+		// Standalone gateways are not owned by a desktop process.
+	default:
+		log.Fatal("Usage: TurboDesk [--background|--sidecar|--settings]")
+	}
+	path, err := configFile()
+	if err != nil {
+		log.Fatal(err)
 	}
 	listener, err := net.Listen("tcp4", addr)
 	if err != nil {
-		if portable && mode == "" {
-			if e := control("open"); e != nil {
-				reportError(e)
-			}
-			return
-		}
 		log.Fatal(err)
 	}
 	defer listener.Close()
@@ -233,39 +217,40 @@ func main() {
 	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, ClientSessionCache: tls.NewLRUClientSessionCache(32)}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if owner != nil {
+		go watchOwner(owner, stop)
+	}
 	defer tr.CloseIdleConnections()
 	custom := customTransport(tr)
 	defer custom.CloseIdleConnections()
-	reg := &registry{path: configFile(), builtin: tr, custom: custom}
-	var app http.Handler = reg
-	var manager *desktopManager
-	if portable {
-		manager, err = newManager(reg, stop)
-		if err != nil {
-			reportError(err)
-			return
-		}
-		app = manager
+	reg := &registry{path: path, builtin: tr, custom: custom}
+	go maintain(ctx, reg)
+	if err := serve(ctx, listener, reg); err != nil {
+		log.Fatal(err)
 	}
+}
+
+// EOF also covers an unexpected exit of the desktop host. Stop keepalive
+// probes immediately while allowing in-flight client requests to drain.
+func watchOwner(owner io.Reader, stop context.CancelFunc) {
+	_, _ = io.Copy(io.Discard, owner)
+	stop()
+}
+
+func serve(ctx context.Context, listener net.Listener, app http.Handler) error {
 	server := http.Server{Addr: addr, Handler: app, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
-	if portable && mode == "" {
-		if err := openDesk(manager.ticket()); err != nil {
-			reportError(err)
-		}
-	}
-	go maintain(ctx, reg)
 	select {
 	case err := <-done:
-		log.Fatal(err)
+		return err
 	case <-ctx.Done():
-		stop()
 		drain, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := server.Shutdown(drain); err != nil {
 			server.Close()
 		}
 		<-done
+		return nil
 	}
 }

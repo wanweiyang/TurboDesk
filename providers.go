@@ -20,8 +20,8 @@ import (
 	"unicode/utf8"
 )
 
-// The native Mac editor or the authenticated portable editor writes this
-// file. Route requests never select an arbitrary URL or supply a saved key.
+// Only the local settings command edits these entries. Route requests never
+// select an arbitrary URL or supply a saved key.
 type provider struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -133,15 +133,15 @@ type registry struct {
 	invalid         bool
 }
 
-func configFile() string {
+func configFile() (string, error) {
 	home, err := os.UserConfigDir()
 	if err != nil {
-		log.Fatal("cannot resolve home directory")
+		return "", errors.New("无法定位用户配置目录")
 	}
-	return filepath.Join(home, "TurboDesk", "providers.json")
+	return filepath.Join(home, "TurboDesk", "providers.json"), nil
 }
 
-// Swift writes by atomic rename. A request holds its own immutable table until
+// Settings are replaced atomically. A request holds its immutable table until
 // the stream ends. On invalid config fail closed for custom providers only.
 func (r *registry) table() *routingTable {
 	r.mu.Lock()

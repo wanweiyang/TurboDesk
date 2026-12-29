@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	_ "embed"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,9 +9,6 @@ import (
 	"sync"
 	"time"
 )
-
-//go:embed dashboard.html
-var dashboardHTML string
 
 type panelMetric struct {
 	Requests uint64  `json:"requests"`
@@ -136,23 +132,14 @@ func (b *panelBody) event() {
 		b.first = time.Now()
 	}
 }
-func registerPanel(mux *http.ServeMux) {
-	mux.HandleFunc("GET /session.js", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		io.WriteString(w, sessionScript)
-	})
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
-		panelState.Lock()
-		out := map[string]panelMetric{}
-		for k, v := range panelState.data {
-			out[k] = v
-		}
-		panelState.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"routes": out, "probes": probeSnapshot()})
-	})
-	mux.HandleFunc("GET /dashboard", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		io.WriteString(w, dashboardHTML)
-	})
+
+func metrics(w http.ResponseWriter, _ *http.Request) {
+	panelState.Lock()
+	out := map[string]panelMetric{}
+	for k, v := range panelState.data {
+		out[k] = v
+	}
+	panelState.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"routes": out, "probes": probeSnapshot()})
 }

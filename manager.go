@@ -1,63 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"time"
 )
 
-// A launch ticket is consumed once. It is removed from browser history before
-// the first fetch. Only this tab receives the manager capability, not the URL.
-const sessionScript = `(() => {
- const slot='turbodesk.manager';
- let token='';
- try { token=sessionStorage.getItem(slot)||'' } catch {}
- window.desktopHeaders=()=>({'X-Turbo-Desktop':'1','X-Turbo-Session':token});
- if(!location.hash.startsWith('#launch=')) return;
- const ticket=location.hash.slice(8);
- history.replaceState(null,'',location.pathname);
- window.desktopReady=(async()=>{
-   const response=await fetch('/desktop/session',{method:'POST',mode:'same-origin',credentials:'omit',redirect:'error',cache:'no-store',headers:{'X-Turbo-Desktop':'1','X-Turbo-Session':ticket}});
-   if(!response.ok) return;
-   token=await response.text();
-   try {sessionStorage.setItem(slot,token)} catch {}
- })().catch(()=>{});
-})();`
-
-type desktopManager struct {
-	reg             *registry
-	stop            func()
-	secret, session string
-	mu              sync.Mutex
-	pending         string
-	expiry          time.Time
-}
-
-func token(size int) string {
-	b := make([]byte, size)
-	if _, err := rand.Read(b); err != nil {
-		panic("secure random unavailable")
-	}
-	return hex.EncodeToString(b)
-}
-func newManager(reg *registry, stop func()) (*desktopManager, error) {
-	m := &desktopManager{reg: reg, stop: stop, secret: token(32), session: token(32)}
-	if err := writePrivate(controlFile(reg.path), []byte(m.secret)); err != nil {
-		return nil, err
-	}
-	return m, nil
-}
-func controlFile(path string) string { return filepath.Join(filepath.Dir(path), ".desktop-control") }
 func writePrivate(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -80,75 +35,6 @@ func writePrivate(path string, data []byte) error {
 	}
 	return os.Rename(tmp, path)
 }
-func (m *desktopManager) ticket() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.pending = token(32)
-	m.expiry = time.Now().Add(time.Minute)
-	return m.pending
-}
-func match(expected, actual string) bool {
-	return expected != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(actual)) == 1
-}
-func (m *desktopManager) consume(value string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !match(m.pending, value) || time.Now().After(m.expiry) {
-		return false
-	}
-	m.pending = ""
-	return true
-}
-func jsonError(w http.ResponseWriter, code int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
-}
-func (m *desktopManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/desktop" && !strings.HasPrefix(r.URL.Path, "/desktop/") {
-		m.reg.ServeHTTP(w, r)
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	origin := r.Header.Get("Origin")
-	if r.Host != addr || r.URL.IsAbs() || r.URL.RawPath != "" || r.URL.RawQuery != "" || origin != "" && origin != "http://"+addr {
-		jsonError(w, 403, "仅限本机应用")
-		return
-	}
-	if r.URL.Path == "/desktop/open" || r.URL.Path == "/desktop/stop" {
-		if r.Method != "POST" || origin != "" || !match(m.secret, r.Header.Get("X-Turbo-Control")) {
-			jsonError(w, 403, "仅限本机应用")
-			return
-		}
-		if r.URL.Path == "/desktop/open" {
-			io.WriteString(w, m.ticket())
-			return
-		}
-		w.WriteHeader(204)
-		m.stop()
-		return
-	}
-	if r.Header.Get("X-Turbo-Desktop") != "1" || r.Method == "POST" && origin != "http://"+addr {
-		jsonError(w, 403, "请重新启动 TurboDesk")
-		return
-	}
-	credential := r.Header.Get("X-Turbo-Session")
-	if r.URL.Path == "/desktop/session" && r.Method == "POST" && m.consume(credential) {
-		io.WriteString(w, m.session)
-		return
-	}
-	if r.URL.Path != "/desktop" || !match(m.session, credential) {
-		jsonError(w, 403, "请重新启动 TurboDesk")
-		return
-	}
-	if r.Method != "GET" && r.Method != "POST" {
-		jsonError(w, 405, "不支持的操作")
-		return
-	}
-	m.manage(w, r)
-}
 
 type editProvider struct {
 	Action    string `json:"action"`
@@ -168,6 +54,7 @@ func normalizedURL(raw string, anthropic bool) string {
 	}
 	return strings.TrimSuffix(base, "/chat/completions")
 }
+
 func (op editProvider) apply(items []provider) ([]provider, error) {
 	var item provider
 	index := -1
@@ -175,7 +62,11 @@ func (op editProvider) apply(items []provider) ([]provider, error) {
 		if len(items) >= 32 || op.ID != "" {
 			return nil, invalidConfig
 		}
-		item = provider{ID: "api-" + token(10), OpenAI: normalizedURL(op.OpenAI, false), Anthropic: normalizedURL(op.Anthropic, true), Enabled: true, Keepalive: true}
+		var id [10]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return nil, err
+		}
+		item = provider{ID: "api-" + hex.EncodeToString(id[:]), OpenAI: normalizedURL(op.OpenAI, false), Anthropic: normalizedURL(op.Anthropic, true), Enabled: true, Keepalive: true}
 	} else {
 		for i, p := range items {
 			if p.ID == op.ID {
@@ -209,20 +100,37 @@ func (op editProvider) apply(items []provider) ([]provider, error) {
 	items[index] = item
 	return items, nil
 }
+
 func versionOf(data []byte) string { d := sha256.Sum256(data); return hex.EncodeToString(d[:]) }
-func (m *desktopManager) manage(w http.ResponseWriter, r *http.Request) {
-	var op editProvider
-	if r.Method == "POST" {
-		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
-		d.DisallowUnknownFields()
-		if strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]) != "application/json" || d.Decode(&op) != nil || d.Decode(new(any)) != io.EOF {
-			jsonError(w, 400, "请求格式无效")
-			return
-		}
+
+type snapshot struct {
+	Version   string     `json:"version"`
+	Providers []provider `json:"providers"`
+}
+
+// --settings is a one-shot IPC command. The desktop host serializes calls,
+// writes null to read or an edit object to mutate, then closes its input pipe.
+func settings(in io.Reader, out io.Writer) error {
+	state, err := manage(in)
+	if err != nil {
+		return json.NewEncoder(out).Encode(map[string]string{"error": err.Error()})
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	path := m.reg.path
+	return json.NewEncoder(out).Encode(state)
+}
+
+func manage(in io.Reader) (*snapshot, error) {
+	const limit = 16384
+	raw, err := io.ReadAll(io.LimitReader(in, limit+1))
+	var op *editProvider
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err != nil || len(raw) > limit || d.Decode(&op) != nil || d.Decode(new(any)) != io.EOF {
+		return nil, errors.New("请求格式无效")
+	}
+	path, err := configFile()
+	if err != nil {
+		return nil, err
+	}
 	info, err := os.Lstat(path)
 	data := []byte("[]")
 	if err == nil && info.Mode().IsRegular() && info.Size() <= 256*1024 {
@@ -234,13 +142,11 @@ func (m *desktopManager) manage(w http.ResponseWriter, r *http.Request) {
 	}
 	items, parseErr := parseProviders(data)
 	if err != nil || parseErr != nil {
-		jsonError(w, 500, "服务商配置不可读取，请检查 providers.json")
-		return
+		return nil, errors.New("服务商配置不可读取，请检查 providers.json")
 	}
-	if r.Method == "POST" {
+	if op != nil {
 		if op.Version != versionOf(data) {
-			jsonError(w, 409, "配置已变化，请刷新页面")
-			return
+			return nil, errors.New("配置已变化，请刷新后重试")
 		}
 		if items, err = op.apply(items); err == nil {
 			data, err = json.MarshalIndent(items, "", "  ")
@@ -249,14 +155,11 @@ func (m *desktopManager) manage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err != nil {
-			jsonError(w, 400, "请检查名称和 HTTPS 地址。只允许同一公网域名，不含端口、凭据、参数或片段，最多 32 个节点。")
-			return
+			return nil, errors.New("请检查名称和 HTTPS 地址。只允许同一公网域名，不含端口、凭据、参数或片段，最多 32 个节点。")
 		}
 		if err = writePrivate(path, data); err != nil {
-			jsonError(w, 500, "配置写入失败")
-			return
+			return nil, errors.New("配置写入失败")
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"version": versionOf(data), "providers": items})
+	return &snapshot{Version: versionOf(data), Providers: items}, nil
 }
