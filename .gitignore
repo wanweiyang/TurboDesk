@@ -8,6 +8,8 @@ build/
 *.log
 .env*
 providers.json
+.desktop-control
+.turbodesk-*
 *.key
 *.pem
 *.p12

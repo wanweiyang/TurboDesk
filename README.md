@@ -1,8 +1,24 @@
-# TurboDesk 0.2 · AI Turbo Proxy
+# TurboDesk · AI Turbo Proxy
 
-TurboDesk 是基于本项目的 macOS 原生 AI 工作台。桌面版使用 SwiftUI，内置 Go 网关，不需要额外的桌面中转软件。保留原有客户端地址。
+TurboDesk 在 macOS、Windows 和 Linux 上提供本地多服务商 AI 工作台。macOS 使用 SwiftUI 原生窗口；Windows 和 Linux 便携版使用系统浏览器承载本地界面。三者均使用同一 Go 网关与接入地址。
 
-## 桌面版快速开始
+## Windows / Linux 便携版 0.3.0
+
+| 平台 | 下载架构 | 启动 |
+|---|---|---|
+| Windows 10/11 | Intel、AMD 选 `amd64`；Windows on ARM 选 `arm64` | 解压 ZIP 后双击 `TurboDesk.exe` |
+| Linux 图形桌面 | `uname -m` 为 `x86_64` 选 `amd64`，`aarch64` 选 `arm64` | 解压 tar.gz，在解压目录执行 `./TurboDesk` |
+
+1. 将程序和脚本解压到当前用户自己的固定目录。无需管理员权限、Go 或 Node.js。请使用新版 Edge、Chrome 或 Chromium；找不到时尝试默认浏览器（Linux 需 `xdg-open`）。这是本地应用窗口或浏览器标签页，不是独立原生渲染器。
+2. 从程序启动后，打开服务商管理，选择预设或自定义，保存上游地址。手动访问 `http://127.0.0.1:8787/dashboard` 可以查看监控，但不会自动获得管理权限。启动链接携带一次性凭据，1 分钟失效，不要分享。若服务重启或提示没有管理权限，请再次运行程序。
+3. 在模型区域选择节点，输入密钥。可选用独立口令加密保存，刷新后手动解锁。同一浏览器、同一用户配置和站点才可访问保存项。选择模型或输入模型 ID，再展开对话并发送。历史只在当前页面保留，切换密钥或模型会重置对话。请勿把程序控制文件或配置目录上传或共享。
+4. 关闭浏览器窗口不会停止网关。`--background` 只启动网关，不自动打开窗口，也不主动脱离父终端；用 `--stop` 停止本用户的实例。再次运行不带参数的程序会尝试打开已有工作台。登录自启为可选项，Windows 双击 `install-autostart.cmd`，Linux 在支持 XDG 的桌面执行 `./install-autostart.sh`；对应的 `uninstall-autostart` 脚本仅移除登录项。移动解压目录前请先取消自启。
+
+Windows 配置在 `%APPDATA%\TurboDesk`，Linux 配置在 `$XDG_CONFIG_HOME/TurboDesk`（默认 `~/.config/TurboDesk`）。服务商元数据与 API Key 分离，应用不向外部客户端自动注入密钥。仅在可信的个人设备上使用；同一系统账户的其他程序也能访问该用户的本地控制文件。
+
+开发者可在项目根目录运行 `python3 scripts/pack-portable.py`，使用 Go 1.23+ 和 Python 3 交叉构建四个便携包到 `build/`。构建不需要 Swift、CGO 或第三方依赖。产物未签名。交叉编译不等同于目标机实测，发布前应在对应桌面验证启动、打开第二窗口、模型目录、停止生成、启停服务商、登录自启和 `--stop`。
+
+## macOS 原生桌面版快速开始
 
 1. 打开 TurboDesk，选择内置 CRS、OhMyToken 或添加自定义服务商，进入「密钥与接入」。密钥明文显示，分享屏幕前请切换页面。点「保存到钥匙串」后下次启动自动读取；不保存也可仅在本次会话中使用。
 2. 选择 OpenAI 或 Anthropic，点「查询模型」，在模型库搜索并点击「使用」，也可手动输入模型 ID。服务商的目录可能不区分协议。
@@ -22,10 +38,10 @@ TurboDesk 是基于本项目的 macOS 原生 AI 工作台。桌面版使用 Swif
 
 - `{id}` 由桌面端生成，请复制界面提供的地址。服务商改名不改变地址。要换上游，删除后重新添加，并检查新域名和密钥；不要复用旧标识。删除前请先清理需要移除的网页加密保存项。
 - 当前最多 32 个自定义节点。只接收受信任的公网 HTTPS 域名，不支持自定义端口、IP、内网、地址内的凭据、查询串或片段。两种协议共享一份密钥，必须同一主机；不同主机请分开添加。保留服务商文档中的版本路径，不能将密钥粘贴到地址或名称中。
-- 桌面端将非密钥配置原子写入 `~/Library/Application Support/TurboDesk/providers.json`。网关下一次请求时重新加载，停用后不接收新请求，已开始的流仍可完成。配置损坏时只保留内置路由，`GET /providers` 返回 `X-Turbo-Config: invalid`。该接口只读，返回节点标识、名称、协议开关及状态，不公开上游地址或密钥。
+- 各平台将非密钥配置原子写入用户配置目录下的 `TurboDesk/providers.json`（macOS 为 `~/Library/Application Support/TurboDesk/providers.json`）。网关下一次请求时重新加载，停用后不接收新请求，已开始的流仍可完成。配置损坏时只保留内置路由，`GET /providers` 返回 `X-Turbo-Config: invalid`。该接口只读，返回节点标识、名称、协议开关及状态，不公开上游地址或密钥。
 - 升级时如已安装旧 LaunchAgent，请先升级后台网关，再打开新版桌面端。常驻网关与桌面内置网关使用同一端口，不能同时监听。
 
-### 从源码构建
+### 从源码构建 macOS 应用
 
 需要 macOS 14+、带 Swift 的 Xcode 命令行工具和 Go 1.23+。在项目目录执行：
 

@@ -137,6 +137,10 @@ func (b *panelBody) event() {
 	}
 }
 func registerPanel(mux *http.ServeMux) {
+	mux.HandleFunc("GET /session.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		io.WriteString(w, sessionScript)
+	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 		panelState.Lock()
 		out := map[string]panelMetric{}

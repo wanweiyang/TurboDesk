@@ -20,8 +20,8 @@ import (
 	"unicode/utf8"
 )
 
-// This file is a local control plane. Only the desktop editor writes it; no
-// HTTP endpoint accepts a target URL, changes a route or returns a secret.
+// The native Mac editor or the authenticated portable editor writes this
+// file. Route requests never select an arbitrary URL or supply a saved key.
 type provider struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -72,7 +72,7 @@ func parseProviders(data []byte) ([]provider, error) {
 	if dec.Decode(&items) != nil || items == nil || len(items) > 32 || dec.Decode(new(any)) != io.EOF {
 		return nil, invalidConfig
 	}
-	seen := map[string]bool{"crs": true, "ohmytoken": true, "dashboard": true, "healthz": true, "providers": true, "metrics": true, "probe": true, "auto": true, "constructor": true, "prototype": true}
+	seen := map[string]bool{"crs": true, "ohmytoken": true, "dashboard": true, "desktop": true, "healthz": true, "providers": true, "metrics": true, "probe": true, "auto": true, "constructor": true, "prototype": true}
 	for i := range items {
 		p := &items[i]
 		if !slug.MatchString(p.ID) || seen[p.ID] || strings.TrimSpace(p.Name) == "" || utf8.RuneCountInString(p.Name) > 60 || strings.ContainsAny(p.Name, "\r\n\x00") {
@@ -134,11 +134,11 @@ type registry struct {
 }
 
 func configFile() string {
-	home, err := os.UserHomeDir()
+	home, err := os.UserConfigDir()
 	if err != nil {
 		log.Fatal("cannot resolve home directory")
 	}
-	return filepath.Join(home, "Library", "Application Support", "TurboDesk", "providers.json")
+	return filepath.Join(home, "TurboDesk", "providers.json")
 }
 
 // Swift writes by atomic rename. A request holds its own immutable table until

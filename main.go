@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -33,6 +35,9 @@ func route(name, prefix string, target *url.URL, transport http.RoundTripper) ht
 			p.Out.Header.Del("Accept-Encoding")
 			p.Out.Header.Del("Referer")
 			p.Out.Header.Del("Origin")
+			p.Out.Header.Del("X-Turbo-Session")
+			p.Out.Header.Del("X-Turbo-Desktop")
+			p.Out.Header.Del("X-Turbo-Control")
 			// Don't let client-supplied idempotency hints opt POST into transport retries.
 			if p.Out.Method == http.MethodPost {
 				p.Out.GetBody = nil
@@ -165,7 +170,7 @@ func makeTable(hosts map[string]string, items []provider, tr, custom http.RoundT
 	registerPanel(mux)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		allowed := origin == "" || (origin == "http://"+addr && (r.URL.Path == "/probe" || r.URL.Path == "/providers" || isModelQuery(r, targets)))
+		allowed := origin == "" || (origin == "http://"+addr && (r.URL.Path == "/probe" || r.URL.Path == "/providers" || browserRequest(r, targets)))
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
@@ -178,14 +183,45 @@ func makeTable(hosts map[string]string, items []provider, tr, custom http.RoundT
 	return &routingTable{handler, targets}
 }
 
-func isModelQuery(r *http.Request, hosts map[string]probeTarget) bool {
+func browserRequest(r *http.Request, hosts map[string]probeTarget) bool {
 	name, path, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	return ok && r.Method == http.MethodGet && hosts[name].host != "" && (path == "v1/models" || path == "anthropic/v1/models")
+	if !ok || hosts[name].host == "" {
+		return false
+	}
+	if r.Method == http.MethodPost && strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]) == "application/json" {
+		return path == "v1/chat/completions" || path == "anthropic/v1/messages"
+	}
+	return r.Method == http.MethodGet && (path == "v1/models" || path == "anthropic/v1/models")
 }
 
 var routes = map[string]string{"crs": "crs.0w0ai.com", "ohmytoken": "api.ohmytoken.com"}
 
 func main() {
+	portable := runtime.GOOS == "windows" || runtime.GOOS == "linux"
+	mode := ""
+	if len(os.Args) > 1 {
+		mode = os.Args[1]
+	}
+	if mode != "" && mode != "--background" && mode != "--stop" {
+		log.Fatal("Usage: TurboDesk [--background|--stop]")
+	}
+	if portable && mode == "--stop" {
+		if err := control("stop"); err != nil {
+			reportError(err)
+		}
+		return
+	}
+	listener, err := net.Listen("tcp4", addr)
+	if err != nil {
+		if portable && mode == "" {
+			if e := control("open"); e != nil {
+				reportError(e)
+			}
+			return
+		}
+		log.Fatal(err)
+	}
+	defer listener.Close()
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
 	tr.ForceAttemptHTTP2 = true
@@ -201,9 +237,24 @@ func main() {
 	custom := customTransport(tr)
 	defer custom.CloseIdleConnections()
 	reg := &registry{path: configFile(), builtin: tr, custom: custom}
-	server := http.Server{Addr: addr, Handler: reg, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	var app http.Handler = reg
+	var manager *desktopManager
+	if portable {
+		manager, err = newManager(reg, stop)
+		if err != nil {
+			reportError(err)
+			return
+		}
+		app = manager
+	}
+	server := http.Server{Addr: addr, Handler: app, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	done := make(chan error, 1)
-	go func() { done <- server.ListenAndServe() }()
+	go func() { done <- server.Serve(listener) }()
+	if portable && mode == "" {
+		if err := openDesk(manager.ticket()); err != nil {
+			reportError(err)
+		}
+	}
 	go maintain(ctx, reg)
 	select {
 	case err := <-done:
