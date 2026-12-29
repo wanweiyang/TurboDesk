@@ -1,0 +1,30 @@
+const art=ICON_DATA;
+const products=['Claude 桌面端','ChatGPT','Gemini 桌面端','DeepSeek Harness','Grok Build','Hermes 桌面端','MiMo 桌面端','OpenCode 桌面端','Qoder CN','WorkBuddy','WorkBuddy AI','Grok Bot','Claude Code','Grok Build CLI','MiMo CLI','OpenClaw','OpenCode','Pi','Qwen Code','Codex CLI'];
+art.push(art[1]);
+let appIndex=3,appTab=0,collection=0,customizing=false,quickStart=true,appQuery='';
+const bindings=products.map((_,i)=>[0,12].includes(i)?2:i===18?4:0),installed=new Set(products.map((_,i)=>i).filter(i=>![4,8,10,11,14,17].includes(i))),running=new Set([3]),priorities=[3,12,19,1,0,2,5,6,7,9,13,15,16,18,4,8,10,11,14,17];
+const preferences={},groups=[[],[['代码审查','检查代码与测试覆盖'],['会议纪要','提取待办和负责人'],['文档翻译','保留表格、代码与格式']],[['Filesystem','工作区 · 只读'],['GitHub','仓库 · 未连接'],['Browser','浏览器 · 仅在确认后启用']],[['回复偏好','默认使用简体中文'],['项目背景','TurboDesk · Tauri 桌面应用'],['保留会话摘要','仅保留在本机']]];
+function appTiles(){const list=priorities.filter(i=>(collection===0?installed.has(i):collection===1?!installed.has(i):true)&&products[i].toLowerCase().includes(appQuery.toLowerCase()));return list.map(i=>`<button class="tile ${i===appIndex?'chosen':''}" aria-pressed="${i===appIndex}" data-a="desk:pick:${i}"><span class="art"><img alt="" src="${art[i]}">${running.has(i)?'<i></i>':''}${customizing?'<em>↑</em>':''}</span><span>${products[i]}</span></button>`).join('')||'<p class="muted">未找到匹配的应用。</p>'}
+function appDetail(){const i=appIndex,ok=installed.has(i),current=bindings[i];let details='';
+ if(appTab===0){details=`<div class="model-list">${models.map(([m,n],j)=>`<button class="model-pick ${current===j?'picked':''}" data-a="desk:model:${j}" aria-pressed="${current===j}"><span class="circle ${current===j?'on':''}"></span><span class="grow"><b>${esc(nodes[n].name)}</b><small>${esc(m)}</small></span>${current===j?icon('check'):''}</button>`).join('')}</div><button class="quick-model" data-a="desk:quick">${icon('add')} 快速添加模型</button>`}
+ else details=groups[appTab].map(([t,d],j)=>{const key=[i,appTab,j].join('-');return line(t,d,sw('desk:toggle:'+j,preferences[key]??j===0))}).join('');
+ return `<div class="appInfo"><div class="row"><img class="tinyArt" alt="" src="${art[i]}"><div class="grow"><h2>${products[i]}</h2><small><span class="dot ${!ok?'off':''}"></span>${running.has(i)?'运行中':ok?'已安装':'未安装'}</small></div></div><div class="innerTabs">${['模型','技能','MCP','记忆'].map((t,j)=>`<button class="${appTab===j?'active':''}" data-a="desk:sub:${j}">${t}</button>`).join('')}</div><div class="items">${details}</div><div class="infoFoot row between">${link('desk:folder',icon('folder')+' 打开文件夹')}${ok?link('desk:remove','卸载应用'):''}</div></div>`
+}
+function apps(){return `<div class="desk"><div class="desk-main"><div class="desk-top row between wrap"><h1 class="title">应用桌面</h1>${tabs(['我的','商店','系统'],collection,'desk:category')}</div><div class="desk-ops row"><label class="row grow">${icon('search')}<input id="appQuery" aria-label="搜索应用" value="${esc(appQuery)}" placeholder="搜索应用"></label>${btn('desk:custom',icon('gear')+(customizing?'完成排序':'自定义'),customizing?'ink':'')}${ib('desk:reload','reload','刷新应用')}</div><div class="appgrid" id="appgrid">${appTiles()}</div><small class="muted desk-help">${customizing?'点击应用将它置顶，完成后退出排序。':'选择图标，在右侧配置应用。双击图标可预览启动。'}</small></div>${appDetail()}<div class="dock row"><div class="grow"><b>${products[appIndex]}</b><small>${esc(nodes[models[bindings[appIndex]][1]].name)}　/　${esc(models[bindings[appIndex]][0])}</small></div><label class="row"><input type="checkbox" id="quickStart" ${quickStart?'checked':''}>启动前预览</label>${btn('desk:launch',icon('play')+(installed.has(appIndex)?'启动应用':'安装应用'),'ink')}</div></div>`}
+function desktopAction(k,arg){const i=Number(arg),name=products[appIndex],m=models[bindings[appIndex]],p=nodes[m[1]];switch(k){
+ case 'pick':if(customizing){priorities.splice(priorities.indexOf(i),1);priorities.unshift(i);$('appgrid').innerHTML=appTiles();statusText('已置顶 '+products[i]);return}if(appIndex===i&&performance.now()-lastPick<450&&installed.has(i)){lastPick=-1000;desktopAction('launch');return}lastPick=performance.now();appIndex=i;appTab=0;break;
+ case 'category':collection=i;appQuery='';appIndex=priorities.find(j=>i===0?installed.has(j):i===1?!installed.has(j):true)??appIndex;appTab=0;break;
+ case 'sub':appTab=i;break;
+ case 'model':if(!nodes[models[i][1]].enabled)return statusText('服务商已停用');bindings[appIndex]=i;statusText('已为 '+name+' 选择 '+models[i][0]);break;
+ case 'toggle':{let id=[appIndex,appTab,i].join('-');preferences[id]=!(preferences[id]??i===0);break}
+ case 'custom':customizing=!customizing;break;
+ case 'reload':statusText('已刷新演示应用列表');return;
+ case 'quick':edit(true,true);return;
+ case 'folder':show('应用目录预览',`<div class="preview">/Applications/${name}.app</div><p class="sub">这是演示路径，不会打开真实文件夹。</p>${btn('close','返回','ink')}`);return;
+ case 'remove':show('移出应用桌面？',`<p class="sub">仅从本次原型的「我的」移除 ${name}，不会卸载电脑中的应用。</p><div class="row bottom">${btn('close','取消')}${btn('desk:uninstall','确认移除','ink')}</div>`);return;
+ case 'uninstall':installed.delete(appIndex);running.delete(appIndex);dismissSheet();collection=1;appQuery='';break;
+ case 'launch':if(!installed.has(appIndex)){installed.add(appIndex);collection=0;appQuery='';statusText('模拟安装完成');break}if(!p.enabled)return statusText('当前模型所属服务商已停用');if(quickStart){show('启动 '+name,`<p class="sub">确认将要使用的模型与服务商。</p>${line('服务商',esc(p.name))}${line('模型 ID',esc(m[0]))}${line('本地入口',`http://127.0.0.1:8787/${p.id}/${m[0].startsWith('claude')?'anthropic':'v1'}`)}<p class="sub">仅演示启动过程，不会写入配置或打开本机软件。</p><div class="row bottom">${btn('close','取消')}${btn('desk:confirm','模拟启动','ink')}</div>`);return}
+ case 'confirm':running.add(appIndex);dismissSheet();statusText(name+' 已模拟启动');break;
+ }paint()}
+let lastPick=-1000;
+document.addEventListener('change',e=>{if(e.target.id==='quickStart')quickStart=e.target.checked});document.addEventListener('input',e=>{if(e.target.id==='appQuery'){appQuery=e.target.value;$('appgrid').innerHTML=appTiles()}});
