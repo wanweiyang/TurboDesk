@@ -5,7 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TurboDesk</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="history.css">
   <script defer src="app.js"></script>
+  <script defer src="history.js"></script>
+  <script defer src="router.js"></script>
+  <script defer src="tools.js"></script>
+  <script defer src="usage.js"></script>
+  <script defer src="voice.js"></script>
+  <script defer src="update.js"></script>
+  <script defer src="studio.js"></script>
 </head>
 <body>
   <aside>
@@ -15,10 +23,15 @@
     </div>
     <nav aria-label="工作区">
       <button id="nav-chat" aria-current="page"><svg viewBox="0 0 24 24"><path d="M8 19l-5 3 1-6a9 9 0 1 1 4 3Z M8 10h8M8 14h5"/></svg>对话</button>
+      <button id="nav-history"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-7L3 8m0-5v5h5m4-1v6l4 2"/></svg>历史会话</button>
       <button id="nav-access"><svg viewBox="0 0 24 24"><path d="M9 11a6 6 0 1 1 4 4l-3 3H7v3H3v-4Z"/><circle cx="16" cy="8" r="1"/></svg>服务商与密钥</button>
       <button id="nav-models"><svg viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg>模型中心</button>
+      <button id="nav-router"><svg viewBox="0 0 24 24"><path d="M4 12h6V5h10m-10 7v7h10M16 1l4 4-4 4m0 6 4 4-4 4"/></svg>智能路由</button>
       <button id="nav-proxy"><svg viewBox="0 0 24 24"><path d="M4 6h12l-3-3m3 3-3 3M20 18H8l3-3m-3 3 3 3M4 6v8m16-4v8"/></svg>代理中心</button>
+      <button id="nav-tools"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>应用管理</button>
+      <button id="nav-usage"><svg viewBox="0 0 24 24"><path d="M3 3v18h18M8 17v-4m5 4V5m5 12V9"/></svg>用量统计</button>
       <button id="nav-monitor"><svg viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>监控</button>
+      <button id="nav-studio"><svg viewBox="0 0 24 24"><path d="m12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3Z"/></svg>助手与插件</button>
       <button id="nav-options"><svg viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>设置</button>
     </nav>
     <div class="side-label row"><span>服务商</span><button id="add" title="最多添加 32 个自定义服务商" disabled>＋ 添加</button></div>
@@ -41,8 +54,13 @@
       <button class="primary" id="first-add">＋ 添加服务商</button>
     </section>
     <div id="inactive" class="alert row" hidden>该服务商已停用。<button id="enable">前往启用</button></div>
+    <section id="history" class="scroll" hidden></section>
+    <section id="tools" class="scroll" hidden></section>
+    <section id="router" class="scroll" hidden></section>
+    <section id="usage" class="scroll" hidden></section>
+    <section id="studio" class="scroll" hidden></section>
     <section id="chat">
-      <div class="row chat-tools"><button id="choose">选择模型</button><small>记录仅保留在本次运行中</small><button class="plain push" id="clear-chat">清空对话</button></div>
+      <div class="row chat-tools"><button id="choose">选择模型</button><small>本地保存偏好见「历史会话」</small><button class="plain push" id="clear-chat">清空对话</button></div>
       <div id="conversation">
         <div id="welcome">
           <svg viewBox="0 0 130 92" aria-hidden="true">
@@ -59,9 +77,20 @@
       </div>
       <div class="composer card">
         <textarea rows="3" id="draft" aria-label="消息" placeholder="输入消息…" spellcheck="false" autocomplete="off"></textarea>
-        <div class="row"><small id="chat-note" role="status"></small><button class="primary push" id="send">发送 ↑</button><button id="stop" class="danger push" hidden>停止生成</button></div>
+        <small id="voice-note" hidden></small>
+        <div class="row"><small id="chat-note" role="status"></small><button class="plain push" id="voice">语音输入</button><button id="prompt-plugin" class="plain">助手</button><button class="primary" id="send">发送 ↑</button><button id="stop" class="danger" hidden>停止生成</button></div>
       </div>
-      <small class="foot">发送时会附带当前对话的历史消息，可能产生费用。</small>
+      <footer class="speedbar" aria-label="当前模型对话测速">
+        <span class="speed-primary" title="生成中显示可见字符速度，完成后按上游输出用量估算 tok/s。单次返回或时段过短不计算速度。">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19a10 10 0 1 1 16 0M12 13l5-6M5 12h1m12 0h1M12 5v1"/><circle cx="12" cy="13" r="1.4"/></svg>
+          <span id="speed-rounds">0 轮</span> · <b id="speed-rate">— tok/s</b>
+        </span>
+        <span title="从发送到收到首段可见文本的时间">首字 <b id="speed-first">—</b></span>
+        <span title="本轮发送到回复完成的总时间">耗时 <b id="speed-time">—</b></span>
+        <span title="本轮上游报告的输出 Token，未报告时显示字符数">输出 <b id="speed-output">—</b></span>
+        <span id="speed-cache" hidden title="本轮缓存读取 Token 占输入 Token 的比例"></span>
+        <small class="push">含对话历史，可能计费</small>
+      </footer>
     </section>
     <section id="access" class="scroll" hidden>
       <div class="row wrap"><h2 id="provider-name"></h2><span class="tag" id="kind"></span><button class="push" id="edit">编辑服务商</button><button id="reload" class="plain">重新读取</button></div>
@@ -83,6 +112,7 @@
       </article>
     </section>
     <section id="models" class="scroll" hidden>
+      <article id="unified" class="card"></article>
       <div class="row"><input type="search" id="search" aria-label="筛选模型" placeholder="搜索模型 ID" autocomplete="off" spellcheck="false"><button class="primary" id="query">查询模型</button></div>
       <article class="card">
         <label for="manual">指定模型 ID</label>
@@ -95,7 +125,7 @@
     </section>
     <section id="proxy" class="scroll" hidden>
       <div class="row wrap"><h2>本机反向代理</h2><span id="proxy-count" class="tag"></span><code class="push">127.0.0.1:8787</code></div>
-      <small>复制本地地址到客户端，使用对应服务商的密钥。按地址直连指定上游，不接管系统网络、不转换协议、不跨节点重试。</small>
+      <small>点击「线路对比」实测直连、HTTP 和 SOCKS5。选好线路后点保存，仅影响该服务商的新请求。</small>
       <div id="proxy-list"></div>
       <small>单节点测速只向所选域名发送匿名 HEAD，比较连接池和新建连接的耗时。HTTP 状态码不是模型权限检查；关闭保活后仍可手动测速。</small>
     </section>
@@ -105,6 +135,9 @@
       <small>每 3 秒刷新。测速仅发送匿名 HEAD 请求，不调用模型。首文本延迟和生成速度来自流式回复，破折号表示暂无数据。</small>
     </section>
     <section id="options" class="scroll" hidden>
+      <article class="card"><div class="row wrap"><h3>桌面监控</h3><button class="push" id="island-toggle">显示 / 隐藏悬浮窗</button></div><small>悬浮窗跟随当前节点，只显示首字延迟与输出速度。</small></article>
+      <article class="card" id="backups"></article>
+      <article class="card" id="updates"></article>
       <article class="card"><h3>启动与退出</h3>
         <label class="row" for="autostart">登录系统时启动 TurboDesk<input class="push" type="checkbox" id="autostart" disabled></label>
         <small id="auto-note" role="status"></small>
@@ -112,12 +145,20 @@
         <div class="row wrap"><span>关闭窗口会收至托盘。退出将停止内置网关，独立常驻服务不受影响。</span><button class="danger push" id="quit">退出 TurboDesk</button></div>
       </article>
       <article class="card"><h3>隐私与存储</h3>
-        <p>对话和临时密钥仅保留在内存中。加密保存的密钥只在本机可用，按服务商单独管理。</p>
+        <p>临时密钥仅保留在内存中。已加密保存的密钥和主动开启的本地历史需在各自页面单独删除。清空临时数据同时停用统一路由。</p>
         <div><button id="lock-all">清空所有临时密钥与对话</button></div>
       </article>
-      <small>TurboDesk · v0.6.0</small>
+      <small>TurboDesk · v1.3.0</small>
     </section>
   </main>
+  <dialog id="compare" aria-labelledby="compare-title">
+    <h2 id="compare-title">线路对比</h2>
+    <div class="row"><label class="push">代理地址<input id="compare-host" autocomplete="off" spellcheck="false" maxlength="253"></label><label>代理端口<input id="compare-port" type="number" min="1" max="65535"></label></div>
+    <small>三条线路各发 3 次匿名 HTTPS HEAD，包括直连。优先成功次数，再比较新建连接耗时中位数。不发送 API Key，不调用模型。</small>
+    <div id="compare-rows"></div>
+    <small id="compare-status" role="status"></small>
+    <div class="row wrap"><button id="compare-run">一键测速</button><button id="compare-auto">自动选择最快线路</button><button id="compare-close" class="push plain">取消</button><button id="compare-save" class="primary" disabled>保存</button></div>
+  </dialog>
   <dialog id="editor" aria-labelledby="edit-title">
     <h2 id="edit-title">添加服务商</h2>
     <label id="preset-label">快速预设<select id="preset"></select></label>

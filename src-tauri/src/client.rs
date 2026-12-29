@@ -28,7 +28,9 @@ impl Network {
                 .timeout(Duration::from_secs(2)),
         )
         .await?;
-        if h["service"] != "ai-turbo-proxy" || h["desktop_version"] != env!("CARGO_PKG_VERSION") {
+        if h["service"] != "ai-turbo-proxy"
+            || !matches!(h["desktop_version"].as_str(), Some("0.6.0" | "1.3.0"))
+        {
             return Err("本地网关版本不匹配，请更新旧版后台服务".into());
         }
         Ok(())
@@ -42,7 +44,14 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !matches!(
             id,
-            "desktop" | "metrics" | "probe" | "providers" | "healthz" | "dashboard" | "session"
+            "internal"
+                | "desktop"
+                | "metrics"
+                | "probe"
+                | "providers"
+                | "healthz"
+                | "dashboard"
+                | "session"
         )
 }
 fn endpoint(
@@ -102,6 +111,59 @@ async fn read(req: RequestBuilder) -> Result<Value, String> {
         body.extend_from_slice(&chunk)
     }
     serde_json::from_slice(&body).map_err(|_| "响应格式异常".into())
+}
+
+async fn internal(
+    window: &tauri::WebviewWindow,
+    net: &Network,
+    path: &str,
+    change: Option<Value>,
+) -> Result<Value, String> {
+    use tauri::Manager;
+    if window.label() != "main" {
+        return Err("仅主窗口可管理路由".into());
+    }
+    let version = read(
+        net.http
+            .get(format!("{BASE}/healthz"))
+            .timeout(Duration::from_secs(3)),
+    )
+    .await?;
+    if version["desktop_version"] != "1.3.0" || version["service"] != "ai-turbo-proxy" {
+        return Err("请先更新本机独立网关到 1.3.0".into());
+    }
+    let control = window
+        .path()
+        .config_dir()
+        .map_err(|_| "系统配置目录不可用")?
+        .join("TurboDesk/.desktop-control");
+    let token = std::fs::read_to_string(control).map_err(|_| "无法验证本地服务")?;
+    if token.len() != 64 || !token.bytes().all(|n| n.is_ascii_hexdigit()) {
+        return Err("本地服务凭据异常".into());
+    }
+    let url = format!("{BASE}/internal/{path}");
+    let request = match change {
+        Some(body) => net.http.post(url).json(&body),
+        None => net.http.get(url),
+    };
+    read(
+        request
+            .header("X-Turbo-Control", token)
+            .timeout(Duration::from_secs(6)),
+    )
+    .await
+}
+#[tauri::command]
+pub async fn router(
+    window: tauri::WebviewWindow,
+    net: State<'_, Network>,
+    change: Option<Value>,
+) -> Result<Value, String> {
+    internal(&window, &net, "router", change).await
+}
+#[tauri::command]
+pub async fn usage(window: tauri::WebviewWindow, net: State<'_, Network>) -> Result<Value, String> {
+    internal(&window, &net, "usage", None).await
 }
 #[tauri::command]
 pub async fn metrics(net: State<'_, Network>) -> Result<Value, String> {
@@ -167,8 +229,46 @@ pub async fn models(
     Err("目录超过 20 页".into())
 }
 
+#[derive(Default, serde::Serialize)]
+pub struct ReplyStats {
+    output: Option<u64>,
+    cached: Option<u64>,
+    input: Option<u64>,
+    streamed: bool,
+}
+
+impl ReplyStats {
+    fn update(&mut self, usage: &Value) {
+        // Anthropic sends input usage at message_start and a cumulative
+        // output count at message_delta. OpenAI may send a usage-only chunk.
+        if let Some(n) = usage["completion_tokens"]
+            .as_u64()
+            .or_else(|| usage["output_tokens"].as_u64())
+        {
+            self.output = Some(n);
+        }
+        if let Some(n) = usage["prompt_tokens"].as_u64() {
+            self.input = Some(n);
+            self.cached = usage["prompt_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .or_else(|| usage["prompt_cache_hit_tokens"].as_u64());
+        } else if let Some(n) = usage["input_tokens"].as_u64() {
+            let cached = usage["cache_read_input_tokens"].as_u64();
+            self.input = Some(
+                n.saturating_add(cached.unwrap_or_default()).saturating_add(
+                    usage["cache_creation_input_tokens"]
+                        .as_u64()
+                        .unwrap_or_default(),
+                ),
+            );
+            self.cached = cached;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Decoder {
+    stats: ReplyStats,
     data: String,
     finished: bool,
     done: bool,
@@ -184,6 +284,9 @@ impl Decoder {
         if !v["error"].is_null() || v["type"] == "error" {
             return Err("模型返回错误，请检查协议与权限".into());
         }
+        self.stats.streamed = stream;
+        self.stats.update(&v["message"]["usage"]);
+        self.stats.update(&v["usage"]);
         let choice = &v["choices"][0];
         if !choice["finish_reason"].is_null() {
             self.finished = true
@@ -233,7 +336,7 @@ impl Decoder {
         Ok(None)
     }
 }
-async fn stream(req: RequestBuilder, on_text: Channel<String>) -> Result<(), String> {
+async fn stream(req: RequestBuilder, on_text: Channel<String>) -> Result<ReplyStats, String> {
     let mut res = send(req).await?;
     let mut decoder = Decoder::default();
     let mut pending = Vec::new();
@@ -295,7 +398,7 @@ async fn stream(req: RequestBuilder, on_text: Channel<String>) -> Result<(), Str
     if !decoder.has_text {
         return Err("没有收到文本回复".into());
     }
-    Ok(())
+    Ok(decoder.stats)
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Turn {
@@ -311,7 +414,7 @@ pub async fn chat(
     model: String,
     messages: Vec<Turn>,
     on_text: Channel<String>,
-) -> Result<(), String> {
+) -> Result<ReplyStats, String> {
     if model.trim().is_empty()
         || messages.is_empty()
         || messages
@@ -323,6 +426,8 @@ pub async fn chat(
     let mut body = json!({"stream":true,"model":model,"messages":messages});
     if anthropic {
         body["max_tokens"] = json!(4096)
+    } else {
+        body["stream_options"] = json!({"include_usage":true});
     }
     let req = endpoint(&net, &node, anthropic, &key, true)?
         .timeout(Duration::from_secs(600))
@@ -381,5 +486,31 @@ mod tests {
         assert!(d.parse(r#"{"error":"private"}"#, true).is_err());
         d.parse("[DONE]", true).unwrap();
         assert!(d.done);
+    }
+    #[test]
+    fn usage_is_scoped_to_one_reply() {
+        let mut openai = Decoder::default();
+        openai.parse(r#"{"choices":[],"usage":{"completion_tokens":42,"total_tokens":142,"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":80}}}"#,true).unwrap();
+        assert_eq!(
+            (openai.stats.output, openai.stats.input, openai.stats.cached),
+            (Some(42), Some(100), Some(80))
+        );
+        let mut claude = Decoder::default();
+        claude.parse(r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":80,"cache_creation_input_tokens":10,"output_tokens":1}}}"#,true).unwrap();
+        claude
+            .parse(
+                r#"{"type":"message_delta","usage":{"output_tokens":25}}"#,
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            (claude.stats.output, claude.stats.input, claude.stats.cached),
+            (Some(25), Some(100), Some(80))
+        );
+        let mut plain = Decoder::default();
+        plain
+            .parse(r#"{"choices":[{"message":{"content":"OK"}}]}"#, false)
+            .unwrap();
+        assert!(!plain.stats.streamed && plain.stats.output.is_none());
     }
 }

@@ -74,7 +74,7 @@ func parseProviders(data []byte) ([]provider, error) {
 	if dec.Decode(&items) != nil || items == nil || len(items) > 32 || dec.Decode(new(any)) != io.EOF {
 		return nil, invalidConfig
 	}
-	seen := map[string]bool{"dashboard": true, "desktop": true, "healthz": true, "providers": true, "metrics": true, "probe": true, "auto": true, "constructor": true, "prototype": true}
+	seen := map[string]bool{"internal": true, "dashboard": true, "desktop": true, "healthz": true, "providers": true, "metrics": true, "probe": true, "auto": true, "constructor": true, "prototype": true}
 	for i := range items {
 		p := &items[i]
 		if !slug.MatchString(p.ID) || seen[p.ID] || strings.TrimSpace(p.Name) == "" || utf8.RuneCountInString(p.Name) > 60 || strings.ContainsAny(p.Name, "\r\n\x00") {
@@ -135,6 +135,7 @@ func providerTransport() *http.Transport {
 
 type registry struct {
 	mu           sync.Mutex
+	desktop      *desktopServices
 	path         string
 	transport    http.RoundTripper
 	proxyBuilder proxyTransportBuilder
@@ -211,7 +212,7 @@ func (r *registry) table() *routingTable {
 	if builder == nil {
 		builder = defaultProxyTransportBuilder
 	}
-	next := makeTableWith(items, r.transport, bad, secrets, builder)
+	next := makeTableWith(items, r.transport, bad, secrets, builder, r.desktop)
 	if r.current != nil {
 		r.current.cleanup()
 	}

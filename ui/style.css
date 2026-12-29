@@ -41,6 +41,17 @@ aside { display:flex; flex-direction:column; min-height:0; padding:26px 14px 18p
 .brand { display:flex; align-items:center; gap:10px; padding:0 10px 28px; font-size:20px; letter-spacing:-.65px; font-weight:730 }
 .brand svg { width:34px; height:34px; box-shadow:0 5px 12px #04113150; border-radius:11px }
 nav,#nodes { display:grid; gap:4px; align-content:start; grid-template-columns:minmax(0,1fr) }
+nav { overflow:auto; max-height:56vh; flex-shrink:0 }
+nav button { padding-block:7px }
+#nodes { min-height:68px }
+@media(max-height:740px){nav {max-height:49vh} .brand{padding-bottom:10px} aside{padding-block:14px} .side-label{margin-top:8px}}
+#router input:not([type=checkbox]),#tools input,#router select,#tools select {min-width:140px}
+#studio textarea {min-height:105px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--bg);resize:vertical}
+#studio .card small,#router .card code {white-space:pre-wrap}
+#studio .row input {min-width:170px}
+.unified-row {padding:9px 0; border-bottom:1px solid var(--line); font-size:13px}
+.unified-row code {flex:1; min-width:110px}
+.unified-list {max-height:245px;overflow:auto}
 aside button { display:flex; align-items:center; gap:12px; color:#c9d2ec; padding:10px 13px; font-size:14px }
 aside button:hover:not(:disabled) { background:#ffffff0d; color:white }
 nav button[aria-current=page],nav button[aria-current=page]:hover:not(:disabled) { background:#ffffff21; color:white; font-weight:600 }
@@ -92,6 +103,13 @@ dt { color:var(--sub) } dd { text-align:right; font-weight:600 }
 .proxy-route code { user-select:text; font-weight:600; min-width:0 }
 .proxy-route small { overflow-wrap:anywhere }
 .probe-result { font-variant-numeric:tabular-nums; line-height:1.8 }
+#compare { width:min(570px,95vw) }
+#compare label:has(#compare-host) { flex:2; margin:0 }
+#compare label:has(#compare-port) { flex:1 }
+#compare-rows { display:grid; gap:7px }
+#compare-rows label { padding:12px; background:var(--bg); border:1px solid var(--line); border-radius:10px; font-variant-numeric:tabular-nums }
+#compare-rows label:has(:checked) { border-color:var(--accent); background:var(--soft) }
+#compare-rows input { width:16px; flex:none; margin:0; accent-color:var(--accent) }
 /* Conversation */
 #chat { padding:15px var(--gutter) 14px; display:flex; flex-direction:column; max-width:1000px }
 #choose { max-width:52%; flex-shrink:1; color:var(--accent) }
@@ -113,7 +131,14 @@ dt { color:var(--sub) } dd { text-align:right; font-weight:600 }
 .composer:focus-within { border-color:#8387ef; box-shadow:0 0 0 3px #777af514 }
 textarea { background:none; border:0; outline:0!important; resize:none; padding:1px 2px; font-size:15px; line-height:1.6 }
 #send { padding:7px 19px }
-.foot { text-align:center; margin-top:9px; font-size:11.5px }
+.speedbar { display:flex; align-items:center; flex-wrap:wrap; gap:4px 15px; margin:9px 0 0; color:var(--sub); font-size:12px; font-variant-numeric:tabular-nums; line-height:1.6 }
+.speedbar > span { white-space:nowrap }
+.speedbar b { color:var(--text); font-weight:550 }
+.speed-primary { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:20px; background:var(--hover) }
+.speed-primary svg { height:16px; width:16px; stroke:currentColor; stroke-width:1.7; fill:none; stroke-linecap:round }
+.speedbar .speed-primary b { color:var(--accent) }
+.speedbar small { font-size:11px }
+@media(max-width:1080px){ .speedbar { gap:4px 10px } .speedbar small { display:none } }
 /* Modal forms and feedback */
 dialog { border:1px solid var(--line); border-radius:18px; color:var(--text); background:var(--paper); padding:23px; width:min(510px,94vw); box-shadow:0 18px 85px #0c143331; max-height:94vh; overflow:auto }
 dialog::backdrop { background:#0f193f58; backdrop-filter:blur(3px) }

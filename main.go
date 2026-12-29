@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -108,7 +111,17 @@ func makeTable(items []provider, tr http.RoundTripper, invalid bool) *routingTab
 	return makeTableWith(items, tr, invalid, nil, nil)
 }
 
-func makeTableWith(items []provider, tr http.RoundTripper, invalid bool, secrets map[string]string, builder proxyTransportBuilder) *routingTable {
+type desktopServices struct {
+	router  smartRouter
+	usage   *usageStore
+	control string
+}
+
+func makeTableWith(items []provider, tr http.RoundTripper, invalid bool, secrets map[string]string, builder proxyTransportBuilder, services ...*desktopServices) *routingTable {
+	var desktop *desktopServices
+	if len(services) > 0 {
+		desktop = services[0]
+	}
 	mux := http.NewServeMux()
 	targets := map[string]probeTarget{}
 	entries := []publicProvider{}
@@ -138,6 +151,10 @@ func makeTableWith(items []provider, tr http.RoundTripper, invalid bool, secrets
 				closers = append(closers, closer.CloseIdleConnections)
 			}
 		}
+		outbound := pair.warm
+		if desktop != nil {
+			outbound = desktop.usage.wrap(p.ID, outbound)
+		}
 		for suffix, raw := range map[string]string{"/v1": p.OpenAI, "/anthropic/v1": p.Anthropic} {
 			if raw == "" {
 				continue
@@ -147,9 +164,19 @@ func makeTableWith(items []provider, tr http.RoundTripper, invalid bool, secrets
 				u.Path += "/v1"
 			}
 			prefix := "/" + p.ID + suffix
-			mux.Handle(prefix+"/", route(p.ID, prefix, u, pair.warm))
+			mux.Handle(prefix+"/", route(p.ID, prefix, u, outbound))
 			targets[p.ID] = probeTarget{host: u.Host, keepalive: p.Keepalive, transport: pair.warm, fresh: pair.fresh}
 		}
+	}
+	if desktop != nil && desktop.control != "" {
+		desktop.router.register(mux, items, desktop.control)
+		mux.HandleFunc("GET /internal/usage", func(w http.ResponseWriter, r *http.Request) {
+			if !routeEqual(desktop.control, r.Header.Get("X-Turbo-Control")) {
+				http.Error(w, "forbidden", 403)
+				return
+			}
+			desktop.usage.ServeHTTP(w, r)
+		})
 	}
 	mux.HandleFunc("GET /providers", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -173,7 +200,7 @@ func makeTableWith(items []provider, tr http.RoundTripper, invalid bool, secrets
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintln(w, `{"service":"ai-turbo-proxy","ok":true,"desktop_version":"0.6.0"}`)
+		fmt.Fprintln(w, `{"service":"ai-turbo-proxy","ok":true,"desktop_version":"1.3.0"}`)
 	})
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -197,6 +224,11 @@ func makeTableWith(items []provider, tr http.RoundTripper, invalid bool, secrets
 func main() {
 	var owner io.Reader
 	switch {
+	case len(os.Args) == 2 && os.Args[1] == "--compare":
+		if err := compareRoutes(os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
 	case len(os.Args) == 2 && os.Args[1] == "--settings":
 		if err := settings(os.Stdin, os.Stdout); err != nil {
 			log.Fatal(err)
@@ -207,7 +239,7 @@ func main() {
 	case len(os.Args) == 1 || len(os.Args) == 2 && os.Args[1] == "--background":
 		// Standalone gateways are not owned by a desktop process.
 	default:
-		log.Fatal("Usage: TurboDesk [--background|--sidecar|--settings]")
+		log.Fatal("Usage: TurboDesk [--background|--sidecar|--settings|--compare]")
 	}
 	path, err := configFile()
 	if err != nil {
@@ -225,7 +257,16 @@ func main() {
 		go watchOwner(owner, stop)
 	}
 	defer tr.CloseIdleConnections()
-	reg := &registry{path: path, transport: tr}
+	var nonce [32]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		log.Fatal("unable to initialize local session")
+	}
+	dir := filepath.Dir(path)
+	control := hex.EncodeToString(nonce[:])
+	if err := writePrivate(filepath.Join(dir, ".desktop-control"), []byte(control)); err != nil {
+		log.Fatal("cannot write local control file")
+	}
+	reg := &registry{path: path, transport: tr, desktop: &desktopServices{control: control, usage: newUsageStore(dir)}}
 	go maintain(ctx, reg)
 	if err := serve(ctx, listener, reg); err != nil {
 		log.Fatal(err)

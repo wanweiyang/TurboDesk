@@ -4,7 +4,7 @@
 const {invoke, Channel} = window.__TAURI__.core;
 const $ = id => document.getElementById(id);
 const mac = /Mac/.test(navigator.platform);
-const pages = ['chat','access','models','proxy','monitor','options'];
+const pages = ['chat','history','access','models','router','proxy','tools','usage','monitor','studio','options'];
 const wires = ['openai','anthropic'];
 const presets = [
   {name:''},
@@ -71,7 +71,7 @@ function copyButton(text, label = '复制') {
     catch { toast('无法访问剪贴板，请手动复制。'); }
   }, 'plain');
 }
-function blocked() { return !!pendingChat || syncing || vaultBusy; }
+function blocked() { return !!pendingChat || syncing || vaultBusy || !!window.TDStudio?.busy(); }
 function renderRail() {
   $('nodes').replaceChildren(...providers.map(p => {
     const btn = action('', () => {
@@ -102,8 +102,9 @@ function renderRail() {
   }
 }
 function navigate(next) {
+  if(window.TDStudio?.busy()){toast('请先停止助手回答');return;}
   page = next;
-  const empty = !selected && page !== 'options';
+  const empty = !selected && ['chat','access','models','proxy','monitor'].includes(page);
   $('empty').hidden = !empty;
   // Hidden panels should not retain credentials, deleted conversations or
   // event handlers for a different provider. Restore only the active session.
@@ -122,10 +123,16 @@ function navigate(next) {
     $('nav-' + name).setAttribute('aria-current', name === page ? 'page' : 'false');
   }
   $('title').textContent = $('nav-' + page).textContent;
-  $('route').hidden = empty || ['monitor','proxy','options'].includes(page);
+  $('route').hidden = empty || !['chat','access','models'].includes(page);
   $('probe').hidden = empty || page !== 'monitor';
   $('inactive').hidden = $('route').hidden || selected.enabled;
   renderRail();
+  window.TDVoice?.sync();
+  if(page==='history')window.TDHistory?.render();
+  if(page==='tools')window.TDTools?.render();
+  if(page==='router')window.TDRouter?.render();
+  if(page==='usage')window.TDUsage?.render();
+  if(page==='studio')window.TDStudio?.render();
   if (!selected) {
     $('endpoints').replaceChildren(); $('metrics').replaceChildren(); $('proxy-list').replaceChildren();
     return;
@@ -200,7 +207,7 @@ function readProxyForm() {
   else if ($('proxy-clear').checked) proxyPassword = '';
   return { setting: { mode, host, port, username }, password: proxyPassword };
 }
-async function settings(change = null) {
+async function settings(change = null, comparison = false) {
   if (blocked()) return;
   syncing = true;
   renderRail();
@@ -219,8 +226,10 @@ async function settings(change = null) {
     const next = data.providers;
     for (const prior of providers) {
       const current = next.find(p => p.id === prior.id);
-      if (!current?.enabled || prior.openai !== current.openai || prior.anthropic !== current.anthropic ||
-          JSON.stringify(prior.proxy || null) !== JSON.stringify(current.proxy || null)) sessions.delete(prior.id);
+      if (!current?.enabled || prior.openai !== current.openai || prior.anthropic !== current.anthropic) {
+        if(sessions.get(prior.id)?.key) window.TDRouter?.stop();
+        sessions.delete(prior.id);
+      }
     }
     const added = next.find(p => !providers.some(old => old.id === p.id));
     selected = (change?.action === 'add' && added) || next.find(p => p.id === selected?.id) || next.find(p=>p.enabled) || next[0];
@@ -228,17 +237,17 @@ async function settings(change = null) {
     providers = next;
     $('issue').hidden = true;
     if (change) {
-      $('editor').close();
-      page = 'access';
+      $(comparison?'compare':'editor').close();
+      page = comparison?'proxy':'access';
       if (change.action === 'delete') {
         try { localStorage.removeItem(storageName(change.id)); toast('服务商已删除'); }
         catch { toast('服务商已删除，但未能清理本机密文。'); }
-      } else toast('服务商配置已保存');
+      } else toast(comparison?'已保存出站线路，新请求生效':'服务商配置已保存');
     }
   } catch {
-    if (change) $('editor-error').textContent = '保存失败，请核对地址、代理设置和名称。若配置已变化，请取消并重新读取。';
+    if (change) $(comparison?'compare-status':'editor-error').textContent = '保存失败，请核对地址、代理设置和名称。若配置已变化，请取消并重新读取。';
     else {
-      sessions.clear(); selected = undefined; providers = [];
+      window.TDRouter?.stop(); sessions.clear(); selected = undefined; providers = [];
       version = null;
       $('issue').hidden = false;
     }
@@ -311,7 +320,7 @@ $('apply').onclick = () => {
   return settings({action:'add', ...meta, ...bases});
 };
 $('delete-provider').onclick = async () => {
-  if (editing && await ask(`删除 ${editing.name}？`, `节点 ${editing.id} 的接入地址将失效，对话和本机加密记录也会删除。此操作不可撤销。`)) {
+  if (editing && await ask(`删除 ${editing.name}？`, `节点 ${editing.id} 的接入地址将失效，临时对话和本机加密密钥也会删除。已保存的历史需单独删除。`)) {
     await settings({action:'delete',id:editing.id});
   }
 };
@@ -345,6 +354,7 @@ async function unseal(name, password, record) {
 function validKey(key) { return /^[!-~]{1,8192}$/.test(key); }
 function setKey(value) {
   if (session().key === value) return;
+  if(session().key){window.TDRouter?.stop();window.TDStudio?.clear();}
   session().key = value;
   session().channels.clear();
   $('messages').replaceChildren();
@@ -465,6 +475,7 @@ function selectModel(raw) {
   $('draft').focus();
 }
 function renderModels() {
+  window.TDStudio?.catalog();
   const c = channel();
   $('manual').value = c.manual;
   $('search').value = c.search;
@@ -511,7 +522,7 @@ async function queryModels() {
   } finally {
     c.loading = false;
     // A key change invalidates the channel rather than reusing its results.
-    if (page === 'models' && c === channel()) renderModels();
+    if (page === 'models' && selected && c === channel()) renderModels();
   }
 }
 $('query').onclick = $('discover').onclick = queryModels;
@@ -529,12 +540,34 @@ function message(role, content, copy = true) {
   const label = el('div','','row');
   label.append(el('small',role === 'user' ? '我' : channel().model));
   if (copy) label.append(copyButton(content));
-  const body = el('p',content);
+  const formatted=role==='assistant' && copy && window.TDHistory;
+  const body = el(formatted?'div':'p',content);
+  if(formatted)window.TDHistory.markdown(body,content);
   wrapper.append(label, body);
   $('messages').append(wrapper);
   return body;
 }
 function bottom() { $('conversation').scrollTop = $('conversation').scrollHeight; }
+function renderSpeed() {
+  if (page !== 'chat' || !selected) return;
+  const t = thread(), s = pendingChat?.speed || t.speed;
+  const duration = ms => ms == null ? '—' : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms/1000).toFixed(2)} s`;
+  $('speed-rounds').textContent = `${t.messages.length / 2} 轮`;
+  $('speed-first').textContent = duration(s?.first == null || s.streamed === false ? null : s.first - s.start);
+  $('speed-time').textContent = duration(s ? (s.end ?? performance.now()) - s.start : null);
+  const tokens = Number.isSafeInteger(s?.output) && s.output > 0;
+  $('speed-output').textContent = tokens ? `${s.output} tok` : s?.chars ? `${s.chars} 字符` : '—';
+  const span = s?.first == null ? 0 : s.last - s.first;
+  let rate = pendingChat ? (s.first == null ? '等待首字' : '生成中') : '— tok/s';
+  if (s?.streamed !== false && span >= 100) {
+    const count = tokens ? s.output - 1 : s.chars - s.firstChars;
+    if (count > 0) rate = `${(count * 1000 / span).toFixed(1)} ${tokens ? 'tok/s' : '字符/s'}`;
+  }
+  $('speed-rate').textContent = rate;
+  const cache = $('speed-cache');
+  cache.hidden = !(s?.input > 0 && Number.isSafeInteger(s.cached) && s.cached >= 0 && s.cached <= s.input);
+  cache.textContent = cache.hidden ? '' : `缓存命中 ${Math.round(100*s.cached/s.input)}%`;
+}
 function chatControls() {
   const t = thread();
   const ready = validKey(session().key) && !!channel().model && selected.enabled;
@@ -543,6 +576,7 @@ function chatControls() {
   $('stop').hidden = !pendingChat;
   $('stop').disabled = !!pendingChat?.cancelled;
   $('draft').disabled = !!pendingChat || !ready;
+  window.TDVoice?.sync();
   $('draft').placeholder = ready ? '输入消息…' : '配置密钥并选择模型后，即可开始对话';
   $('clear-chat').disabled = blocked() || !(t.messages.length || t.draft);
   $('choose').disabled = blocked();
@@ -568,19 +602,30 @@ function renderChat() {
   }
   $('draft').value = pendingChat ? '' : t.draft;
   chatControls();
+  renderSpeed();
   bottom();
 }
 async function send() {
   const t = thread(), content = t.draft.trim(), model = channel().model;
   if (blocked() || !content || !model || !validKey(session().key) || !selected.enabled) return;
   const messages = [...t.messages,{role:'user',content}];
-  const request = {content, answer:'', cancelled:false};
+  const speed = {start:performance.now(), chars:0};
+  const request = {content, answer:'', cancelled:false, speed};
+  t.speed = null;
   pendingChat = request;
   navigate('chat');
+  const timer = setInterval(renderSpeed,250);
   try {
     const onText = new Channel();
     onText.onmessage = chunk => {
-      if (pendingChat !== request || request.cancelled || typeof chunk !== 'string') return;
+      if (pendingChat !== request || request.cancelled || typeof chunk !== 'string' || !chunk) return;
+      speed.last = performance.now();
+      speed.chars += Array.from(chunk).length;
+      if (speed.first == null) {
+        speed.first = speed.last;
+        speed.firstChars = speed.chars;
+        renderSpeed();
+      }
       request.answer += chunk;
       if (!request.body) return;
       const box = $('conversation');
@@ -588,14 +633,19 @@ async function send() {
       request.body.textContent = request.answer;
       if (follow) bottom();
     };
-    await invoke('chat',{...requestArgs(), model, messages, onText});
+    const usage = await invoke('chat',{...requestArgs(), model, messages, onText});
     if (pendingChat !== request || request.cancelled) return;
     if (!request.answer) throw Error();
+    t.speed = {...speed, end:performance.now(), output:usage?.output, input:usage?.input,
+      cached:usage?.cached, streamed:usage?.streamed};
     t.messages = [...messages,{role:'assistant',content:request.answer}];
+    window.TDHistory?.record({node:selected.id,wire:session().wire,model,messages:t.messages});
+    if(page==='history')window.TDHistory?.render();
     t.draft = t.note = '';
   } catch (e) {
     t.note = requestError(e,'回复中断，请检查密钥、协议和模型权限。');
   } finally {
+    clearInterval(timer);
     if (request.cancelled) t.note = '已停止，本轮未加入上下文。';
     if (pendingChat === request) {
       pendingChat = null;
@@ -622,7 +672,8 @@ $('stop').onclick = async () => {
   catch { toast('停止请求失败，本轮不会加入上下文。'); }
 };
 $('clear-chat').onclick = async () => {
-  if (!blocked() && await ask('清空当前对话？','当前模型的对话与草稿将被清除。')) {
+  if (!blocked() && await ask('清空当前对话？','当前模型的对话与草稿将被清除。已保存的历史请在历史会话中单独删除。')) {
+    window.TDVoice?.cancel();
     channel().threads.delete(channel().model);
     renderChat();
   }
@@ -630,6 +681,82 @@ $('clear-chat').onclick = async () => {
 
 let metrics, checking = false, measuring = null;
 const proxyRows = new Map();
+const routeLabels = {direct:'直连',http:'HTTP 代理',socks5:'SOCKS5 代理'};
+let comparison;
+function resetComparison(){
+  const c=comparison;
+  c.results=null;c.choice=null;
+  $('compare-status').textContent='当前出站：'+proxySummary(c.provider)+'。测速不会改变当前线路。';
+  drawChoices();
+}
+function drawChoices(){
+  const c=comparison;
+  $('compare-rows').replaceChildren(...Object.entries(routeLabels).map(([mode,title])=>{
+    const result=c.results?.results.find(x=>x.mode===mode);
+    const row=el('label','','row wrap'),radio=el('input');
+    radio.type='radio';radio.name='outbound';radio.value=mode;
+    radio.checked=c.choice===mode;radio.disabled=c.busy||!result?.ms;
+    radio.onchange=()=>{if(radio.checked){c.choice=mode;drawChoices();}};
+    row.append(radio,el('strong',title));
+    if(c.results?.fastest===mode)row.append(el('span','推荐','tag'));
+    if(result)row.append(el('small',`${result.success}/3 成功`,'push'),el('strong',result.ms?`${result.ms.toFixed(1)} ms`:'不可用'));
+    else row.append(el('small',c.busy?'测速中…':'未测速','push'));
+    return row;
+  }));
+  $('compare-save').disabled=c.busy||!c.choice;
+  $('compare-run').disabled=$('compare-auto').disabled=c.busy;
+  $('compare-host').disabled=$('compare-port').disabled=c.busy||!!c.provider.proxy?.username;
+}
+function openComparison(p){
+  if(blocked()||measuring!==null){toast('请等待当前操作完成');return;}
+  comparison={provider:p,version,busy:false};
+  $('compare-title').textContent=`${p.name} · 线路对比`;
+  $('compare-host').value=p.proxy?.host||'127.0.0.1';
+  $('compare-port').value=String(p.proxy?.port||12451);
+  resetComparison();$('compare').showModal();
+}
+async function compareNow(auto){
+  const c=comparison;
+  if(!c||c.busy)return;
+  const host=$('compare-host').value.trim(),port=Number($('compare-port').value);
+  const note=$('compare-status');
+  if(!validProxyHost(host)||!Number.isInteger(port)||port<1||port>65535||port===8787){resetComparison();note.textContent='请输入有效的代理主机和端口，不能使用网关端口 8787。';return;}
+  const select=()=>{
+    c.choice=c.results.fastest||null;
+    note.textContent=c.choice?`已选中${routeLabels[c.choice]}，保存后生效。`:'没有稳定可用的线路，已保留原设置。';
+  };
+  if(auto&&c.results?.fastest&&c.host===host&&c.port===port&&Date.now()-c.finished<60000){select();drawChoices();return;}
+  c.busy=true;c.choice=null;c.results=null;c.host=host;c.port=port;drawChoices();
+  note.textContent='正在比较三条线路，最长约 25 秒…';
+  try {
+    const data=await invoke('compare_routes',{id:c.provider.id,version:c.version,host,port});
+    if(comparison!==c)return;
+    c.results=data;c.finished=Date.now();
+    if(auto||!data.fastest)select();
+    else note.textContent=`推荐${routeLabels[data.fastest]}。可手动选择，或点击自动选择。`;
+  } catch {note.textContent='测速失败，请检查代理地址或重新读取服务商配置。';}
+  finally {c.busy=false;if(comparison===c)drawChoices();}
+}
+$('compare-host').oninput=$('compare-port').oninput=resetComparison;
+$('compare-run').onclick=()=>compareNow(false);
+$('compare-auto').onclick=()=>compareNow(true);
+$('compare-close').onclick=()=>{if(!syncing){comparison=null;$('compare').close();}};
+$('compare').oncancel=e=>{if(syncing)e.preventDefault();else comparison=null;};
+$('compare-save').onclick=async()=>{
+  const c=comparison;
+  if(!c||!c.choice||c.busy||blocked())return;
+  if(c.version!==version||Date.now()-c.finished>60000||c.host!==$('compare-host').value.trim()||c.port!==Number($('compare-port').value)){resetComparison();$('compare-status').textContent='结果已过期，请重新测速。';return;}
+  const p=c.provider,mode=c.choice;
+  const proxy=mode==='direct'?{mode}:{mode,host:c.host,port:c.port};
+  if(p.proxy?.mode===mode)proxy.username=p.proxy.username||'';
+  const change={action:'update',id:p.id,proxy};
+  if(p.proxy?.mode!==mode && (p.proxyHasPassword||p.proxy?.username)){
+    if(!await ask('切换出站线路？','切换将清除当前代理的认证信息。不会删除模型 API Key。'))return;
+    change.proxyPassword='';
+  }
+  c.busy=true;drawChoices();
+  try{await settings(change,true);}finally{c.busy=false;if(comparison===c)drawChoices();}
+};
 function renderProxy() {
   proxyRows.clear();
   $('proxy-count').textContent = `${providers.filter(p=>p.enabled).length} / ${providers.length} 已启用`;
@@ -648,7 +775,7 @@ function renderProxy() {
       route.append(row,el('small',`转发到 → ${upstream}`));card.append(route);
     }
     const result=el('small','','probe-result'),test=action('单节点测速',()=>runProbe(p.id),'push');
-    const line=el('div','','row');line.append(result,test);card.append(line);
+    const line=el('div','','row wrap');line.append(result,test,action('线路对比',()=>openComparison(p),'primary'));card.append(line);
     proxyRows.set(p.id,{test,result});return card;
   }));
   updateProxy();
@@ -679,7 +806,7 @@ function renderMetrics() {
     for (const [name,value] of [
       ['请求数',metrics ? m?.requests || 0 : '—'],['流式样本',metrics ? m?.samples || 0 : '—'],
       ['首文本延迟',fmt(m?.ttft_ms)],['输出 Token',m?.tokens || '—'],['生成速度',fmt(m?.tokens_per_second,'t/s')],
-      ['连接池延迟',probe?.error || fmt(probe?.warm_ms)],['冷直连延迟',fmt(probe?.cold_ms)],['传输协议',probe?.protocol || '—']
+      ['连接池延迟',probe?.error || fmt(probe?.warm_ms)],['冷连接延迟',fmt(probe?.cold_ms)],['传输协议',probe?.protocol || '—']
     ]) list.append(el('dt',name),el('dd',value));
     card.append(list);
     return card;
@@ -733,6 +860,7 @@ $('quit').onclick = async () => {
   }
 };
 function clearMemory() {
+  window.TDVoice?.cancel();window.TDRouter?.stop();window.TDStudio?.clear();
   lifetime++;
   sessions.clear();
   if (pendingChat) invoke('cancel').catch(() => {});

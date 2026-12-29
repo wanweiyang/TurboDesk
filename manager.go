@@ -47,6 +47,7 @@ type editProvider struct {
 	Keepalive     *bool         `json:"keepalive"`
 	Proxy         *proxySetting `json:"proxy,omitempty"`
 	ProxyPassword *string       `json:"proxyPassword,omitempty"`
+	Import        []provider    `json:"import,omitempty"`
 }
 
 func normalizedURL(raw string, anthropic bool) string {
@@ -58,6 +59,24 @@ func normalizedURL(raw string, anthropic bool) string {
 }
 
 func (op editProvider) apply(items []provider) ([]provider, error) {
+	if op.Action == "restore" {
+		if len(op.Import) == 0 || len(items)+len(op.Import) > 32 {
+			return nil, invalidConfig
+		}
+		for _, p := range op.Import {
+			if p.Proxy != nil || p.ProxyHasPassword {
+				return nil, invalidConfig
+			}
+			// Imported addresses never take over an existing route or its credentials.
+			off := false
+			var err error
+			items, err = (editProvider{Action: "add", Name: p.Name, OpenAI: p.OpenAI, Anthropic: p.Anthropic, Enabled: &off, Keepalive: &p.Keepalive}).apply(items)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return items, nil
+	}
 	var item provider
 	index := -1
 	if op.Action == "add" {
@@ -137,12 +156,13 @@ func settings(in io.Reader, out io.Writer) error {
 }
 
 func manage(in io.Reader) (*snapshot, error) {
-	const limit = 16384
+	const limit = 256 * 1024
 	raw, err := io.ReadAll(io.LimitReader(in, limit+1))
 	var op *editProvider
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if err != nil || len(raw) > limit || d.Decode(&op) != nil || d.Decode(new(any)) != io.EOF {
+	if err != nil || len(raw) > limit || d.Decode(&op) != nil || d.Decode(new(any)) != io.EOF ||
+		(len(raw) > 16384 && (op == nil || op.Action != "restore")) {
 		return nil, errors.New("请求格式无效")
 	}
 	path, err := configFile()

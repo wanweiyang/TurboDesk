@@ -138,7 +138,7 @@ func TestAPIOnly(t *testing.T) {
 			}
 			if path == "/healthz" {
 				var health map[string]any
-				if json.Unmarshal(w.Body.Bytes(), &health) != nil || health["service"] != "ai-turbo-proxy" || health["ok"] != true || health["desktop_version"] != "0.6.0" {
+				if json.Unmarshal(w.Body.Bytes(), &health) != nil || health["service"] != "ai-turbo-proxy" || health["ok"] != true || health["desktop_version"] != "1.3.0" {
 					t.Errorf("unexpected health response: %s", w.Body.String())
 				}
 			}

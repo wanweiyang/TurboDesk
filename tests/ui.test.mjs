@@ -19,7 +19,7 @@ class Element {
   input(value) { this.value = value; this.oninput?.(); }
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
-async function setup(mock = {}, platform = 'Linux') {
+async function setup(mock = {}, platform = 'Linux', clock = performance, integrated=false) {
   const elements = new Map(), store = new Map(), calls = [], events = {};
   for (const [attrs,id] of html.matchAll(/<[^>]*?\bid="([^"]+)"[^>]*>/g)) {
     assert.ok(!elements.has(id),`Duplicate element: ${id}`);
@@ -37,13 +37,35 @@ async function setup(mock = {}, platform = 'Linux') {
     return commands[name](args);
   };
   const window = {__TAURI__:{core:{invoke,Channel:class {}}},crypto,addEventListener:(name,cb) => {events[name]=cb;}};
-  const context = {window,navigator:{platform},document:{getElementById:get,createElement:()=>new Element()},
-    crypto, TextEncoder, TextDecoder, URL, atob, btoa, setInterval(){}, setTimeout(){}, clearTimeout(){},
+  const context = {window,navigator:{platform},document:{getElementById:get,createElement:()=>new Element(),addEventListener(){}},
+    crypto, TextEncoder, TextDecoder, URL, atob, btoa, performance:clock, setInterval(){}, clearInterval(){}, setTimeout(){}, clearTimeout(){},
     localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}};
   runInNewContext(source,context,{filename:'app.js'});
+  if(integrated)for(const [,file] of html.matchAll(/<script defer src="([^"]+)"/g))if(file!=='app.js')runInNewContext(read(file),context,{filename:file});
   await tick();
   return {get,calls,store,events,click:id=>get(id).click(),input:(id,value)=>get(id).input(value)};
 }
+
+test('desktop integration: routed pages, unified models, plugin templates and assistant stay under user control',async()=>{
+  const {click,get,input,calls,store}=await setup({island:()=>false,update_status:()=>({configured:false,current:'1.3.0'}),tools:()=>({}),usage:()=>({rows:[],durable:true}),models:({node})=>[node+'-model'],chat:args=>args.onText.onmessage('**诊断完成**')},'Linux',performance,true);
+  const children=e=>[e,...(e.children||[]).flatMap(children)];
+  const button=(id,text)=>children(get(id)).find(e=>e.textContent===text);
+  for(const name of ['history','usage','tools','router','studio','options','access']){click('nav-'+name);await tick();assert.equal(get(name).hidden,false);}
+  assert.ok(button('tools','Claude Code'));assert.ok(button('tools','Codex CLI'));
+  assert.ok(button('router','添加候选'));assert.ok(button('history','开启记录'));
+  input('key',randomUUID());get('nodes').children[1].click();input('key',randomUUID());click('nav-models');
+  await button('unified','查询全部已解锁节点').click();
+  assert.equal(calls.filter(c=>c.name==='models').length,4);
+  assert.ok(button('unified','crs-model'));assert.ok(button('unified','ohmytoken-model'));
+  button('unified','☆').click();assert.ok(store.get('turbodesk:stars:1'));
+  button('unified','对话').click();input('draft','本地测试');click('prompt-plugin');
+  const ext=get('studio').children[1];ext.children[2].input('自定义');ext.children[3].input('请检查：{{input}}');
+  button('studio','保存插件').click();assert.ok(store.get('turbodesk:extensions:1'));button('studio','使用').click();
+  assert.equal(calls.some(c=>c.name==='chat'),false);
+  const run=button('studio','询问助手').click();click('yes');await run;
+  const request=calls.find(c=>c.name==='chat');assert.equal(request.args.messages[0].content,'请检查：本地测试');assert.equal(request.args.messages.length,1);
+  assert.ok(button('studio','诊断完成'));assert.equal(calls.some(c=>c.name==='transcribe'),false);
+});
 
 test('local assets and text-only rendering; only Tauri command transport', () => {
   assert.doesNotMatch(html,/(src|href)="(?:https?:|\/\/)|\son\w+=/i);
@@ -108,6 +130,8 @@ test('model discovery, filter, streaming history, cancellation and isolation', a
   assert.equal(get('stop').hidden,false);
   assert.equal(get('messages').children.at(-1).children[1].textContent,'回复完成');
   await click('stop'); await pending;
+  assert.equal(get('speed-rate').textContent,'— tok/s');
+  assert.equal(get('speed-rounds').textContent,'1 轮');
   requests[1].onText.onmessage('过期回复');
   input('draft','三'); await click('send');
   assert.deepEqual(Array.from(requests[2].messages,m=>m.content),['一','回复完成','三']);
@@ -121,6 +145,37 @@ test('model discovery, filter, streaming history, cancellation and isolation', a
   assert.equal(get('messages').children.length,0);
   events.pagehide(); click('nav-access');
   assert.equal(get('key').value,'');
+});
+
+test('chat footer measures this turn only, with honest fallbacks and model isolation', async () => {
+  let time=0,turn=0;
+  const {get,click,input,calls}=await setup({chat:({onText})=>{
+    turn++;time+=300;onText.onmessage('你');
+    assert.equal(get('speed-first').textContent,'300 ms');
+    if(turn!==3){time+=500;onText.onmessage('好呀');}
+    time+=200;
+    if(turn===1)return {streamed:true,output:21,input:100,cached:80};
+    if(turn===3)return {streamed:false,output:1};
+  }},'Linux',{now:()=>time});
+  click('nav-access');input('key',randomUUID());click('nav-models');input('manual','one');click('use');
+  input('draft','一');await click('send');
+  assert.equal(get('speed-rate').textContent,'40.0 tok/s');
+  assert.equal(get('speed-output').textContent,'21 tok');
+  assert.equal(get('speed-time').textContent,'1.00 s');
+  assert.equal(get('speed-cache').textContent,'缓存命中 80%');
+  click('nav-models');input('manual','two');click('use');
+  assert.equal(get('speed-rounds').textContent,'0 轮');
+  assert.equal(get('speed-cache').hidden,true);
+  input('draft','二');await click('send');
+  assert.equal(get('speed-rate').textContent,'4.0 字符/s');
+  assert.equal(get('speed-output').textContent,'3 字符');
+  input('draft','三');await click('send');
+  assert.equal(get('speed-first').textContent,'—');
+  assert.equal(get('speed-rate').textContent,'— tok/s');
+  assert.equal(get('speed-rounds').textContent,'2 轮');
+  assert.equal(calls.filter(c=>c.name==='chat').length,3);
+  const clear=click('clear-chat');click('yes');await clear;
+  assert.equal(get('speed-output').textContent,'—');
 });
 
 test('a late model response never reappears after the key changes', async () => {
@@ -180,6 +235,26 @@ test('proxy center copies stable URLs and probes only the chosen provider',async
   assert.equal(calls.find(c=>c.name==='probe').args.node,'ohmytoken');
   assert.match(line.children[0].textContent,/77.0 ms · 复用 · HTTP\/2.0 · HTTP 405/);
   click('nav-monitor');await click('probe');assert.equal(calls.filter(c=>c.name==='probe').at(-1).args.node,null);
+});
+
+test('route comparison selects the winner without saving, isolates changes and rejects stale results',async()=>{
+  let saved,fastest='socks5';
+  const p={id:'a',name:'A',enabled:true,openai:'https://a.example/v1',anthropic:''};
+  const {get,click,calls,input}=await setup({
+    settings:({change})=>{if(change)saved=change;return {providers:[{...p,proxy:saved?.proxy}],version:'1'};},
+    compare_routes:()=>({fastest,results:['direct','http','socks5'].map(mode=>({mode,success:fastest?3:0,ms:fastest?100:0}))})
+  });
+  const open=()=>get('proxy-list').children[0].children.at(-1).children[2].click();
+  click('nav-proxy');open();await click('compare-run');
+  assert.equal(get('compare-save').disabled,true);
+  await click('compare-auto');assert.equal(calls.filter(c=>c.name==='compare_routes').length,1);
+  assert.equal(get('compare-rows').children[2].children[0].checked,true);assert.equal(saved,undefined);
+  input('compare-port','8888');assert.equal(get('compare-save').disabled,true);
+  await click('compare-auto');await click('compare-save');
+  assert.equal(saved.id,'a');assert.equal(saved.proxy.mode,'socks5');assert.equal(saved.proxy.port,8888);
+  assert.equal(get('proxy').hidden,false);open();fastest='';await click('compare-auto');
+  assert.equal(get('compare-save').disabled,true);assert.match(get('compare-status').textContent,/保留原设置/);
+  click('compare-close');assert.equal(calls.filter(c=>c.name==='settings'&&c.args.change).length,1);
 });
 
 test('optional relay presets can be added repeatedly and removed without returning', async () => {

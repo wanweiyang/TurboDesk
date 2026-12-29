@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,7 +82,7 @@ func TestProxySettingsAndSecrets(t *testing.T) {
 		t.Fatalf("secret not stored separately: %v %v", secrets, err)
 	}
 	info, err := os.Stat(proxySecretsFile(path))
-	if err != nil || info.Mode().Perm() != 0600 {
+	if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
 		t.Fatalf("proxy secret permissions: %v %v", info, err)
 	}
 	if _, message = change(added.Version, map[string]any{"action": "update", "id": p.ID, "name": "Bad", "proxy": map[string]any{"mode": "http", "host": "127.0.0.1", "port": 8080}, "proxyPassword": "without-user"}); message == "" {

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TurboDesk · 实时监控</title>
+  <link rel="stylesheet" href="island.css">
+  <script defer src="island.js"></script>
+</head>
+<body>
+  <main data-tauri-drag-region>
+    <div><small>TurboDesk</small><strong id="node">连接中</strong></div>
+    <div><small>TTFT · ms</small><strong id="ttft">—</strong></div>
+    <div><small>tokens/s</small><strong id="rate">—</strong></div>
+  </main>
+  <button id="hide" type="button" aria-label="隐藏悬浮窗" title="隐藏悬浮窗 (Esc)">×</button>
+</body>
+</html>

@@ -1,0 +1,25 @@
+.history-list { display:grid; gap:14px; grid-template-columns:minmax(0,1fr) }
+.history-list summary { cursor:pointer; font-weight:600; overflow-wrap:anywhere; padding:4px 0 }
+.history-list summary:hover { color:var(--accent) }
+.history-preview { max-height:52vh; overflow:auto; padding:0 10px 12px 0; user-select:text }
+.history-preview > small { font-weight:600; color:var(--accent); margin:12px 0 4px }
+.history-preview > div:not(.td-markdown),.td-line { white-space:pre-wrap; overflow-wrap:anywhere }
+.message.assistant { grid-template-columns:minmax(0,1fr); min-width:0 }
+.message .td-markdown { background:var(--paper); border:1px solid var(--line); border-radius:5px 16px 16px; padding:13px 16px; font-size:15px }
+.td-markdown { max-width:100%; min-width:0; line-height:1.75; white-space:normal; overflow-wrap:anywhere; user-select:text }
+.td-markdown > * { margin:0 }
+.td-markdown > * + * { margin-top:.65em }
+.td-markdown :is(h1,h2,h3,h4,h5,h6) { white-space:normal; font-size:1.07em; line-height:1.45 }
+.td-markdown h1 { font-size:1.35em }
+.td-markdown h2 { font-size:1.2em }
+.td-markdown blockquote { border-left:3px solid var(--accent); padding-left:12px; color:var(--sub) }
+.td-markdown :is(ul,ol) { padding-left:1.6em }
+.td-markdown :not(pre) > code { background:var(--hover); padding:2px 5px; border-radius:5px }
+.td-code,.td-table { border-radius:10px; border:1px solid var(--line); overflow:auto; max-width:100% }
+.td-code { background:var(--bg) }
+.td-code .row { padding:5px 12px; justify-content:space-between; background:var(--hover) }
+.td-code pre { padding:12px; margin:0; overflow:auto; tab-size:4; line-height:1.55 }
+.td-table table { width:100%; border-collapse:collapse; text-align:left; font-size:.94em }
+.td-table :is(td,th) { min-width:6em; padding:6px 10px; vertical-align:top; border-bottom:1px solid var(--line) }
+.td-table th { background:var(--hover) }
+.td-table tr:last-child td { border-bottom:0 }

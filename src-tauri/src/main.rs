@@ -1,5 +1,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod client;
+mod island;
+mod tools;
+mod update;
+mod workspace;
 use client::Network;
 use serde_json::Value;
 use std::{
@@ -55,12 +59,15 @@ impl Sidecar {
 fn configuration(change: Value) -> Result<Value, String> {
     static WRITER: Mutex<()> = Mutex::new(());
     let _guard = WRITER.lock().map_err(|_| "配置锁异常")?;
+    helper("--settings", change)
+}
+fn helper(command: &'static str, change: Value) -> Result<Value, String> {
     let data = serde_json::to_vec(&change).map_err(|_| "配置无效")?;
-    if data.len() > 16384 {
+    if data.len() > 256 * 1024 {
         return Err("配置过长".into());
     }
     let mut p = gateway()?
-        .arg("--settings")
+        .arg(command)
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|_| "无法启动配置服务")?;
@@ -74,6 +81,24 @@ fn configuration(change: Value) -> Result<Value, String> {
         return Err(msg.into());
     }
     Ok(res)
+}
+#[tauri::command]
+async fn compare_routes(
+    id: String,
+    version: String,
+    host: String,
+    port: u16,
+) -> Result<Value, String> {
+    static BUSY: Mutex<()> = Mutex::new(());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = BUSY.try_lock().map_err(|_| "正在测速，请稍后再试")?;
+        helper(
+            "--compare",
+            serde_json::json!({"id":id,"version":version,"host":host,"port":port}),
+        )
+    })
+    .await
+    .map_err(|_| "测速未完成")?
 }
 #[tauri::command]
 async fn settings(change: Option<Value>) -> Result<Value, String> {
@@ -208,7 +233,20 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            tools::tools,
+            update::update_status,
+            update::update_check,
+            update::update_install,
+            update::update_releases,
+            island::island,
+            island::transcribe,
+            workspace::export_text,
+            workspace::restore_config,
+            workspace::backup_config,
+            client::router,
+            client::usage,
             settings,
+            compare_routes,
             copy,
             autostart,
             quit,
