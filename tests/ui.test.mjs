@@ -43,7 +43,7 @@ async function setup(mock = {}, platform = 'Linux', clock = performance, integra
   runInNewContext(source,context,{filename:'app.js'});
   if(integrated)for(const [,file] of html.matchAll(/<script defer src="([^"]+)"/g))if(file!=='app.js')runInNewContext(read(file),context,{filename:file});
   await tick();
-  return {get,calls,store,events,click:id=>get(id).click(),input:(id,value)=>get(id).input(value)};
+  return {get,calls,store,events,window,click:id=>get(id).click(),input:(id,value)=>get(id).input(value)};
 }
 
 test('desktop integration: routed pages, unified models, plugin templates and assistant stay under user control',async()=>{
@@ -65,6 +65,43 @@ test('desktop integration: routed pages, unified models, plugin templates and as
   const run=button('studio','询问助手').click();click('yes');await run;
   const request=calls.find(c=>c.name==='chat');assert.equal(request.args.messages[0].content,'请检查：本地测试');assert.equal(request.args.messages.length,1);
   assert.ok(button('studio','诊断完成'));assert.equal(calls.some(c=>c.name==='transcribe'),false);
+});
+
+test('connection center opens the board, keeps the selected node and route shortcuts',async()=>{
+  const {get,click,input}=await setup();
+  const sidebar=html.match(/<nav[^>]*>([\s\S]*?)<\/nav>/)[1];
+  assert.equal((sidebar.match(/<button/g)||[]).length,8);
+  assert.doesNotMatch(sidebar,/nav-(access|models|proxy|monitor|usage)"/);
+  click('nav-connect');assert.equal(get('board').hidden,false);
+  assert.equal(get('board-grid').children.length,3);
+  get('preset-list').children[1].click();assert.equal(get('openai').value,'https://api.openai.com/v1');click('dismiss');
+  get('board-grid').children[0].children[0].children[1].click();assert.equal(get('access').hidden,false);
+  get('nodes').children[1].click();input('key',randomUUID());click('wire-anthropic');
+  click('to-models');input('search','astra');click('nav-proxy');
+  assert.equal(get('nav-connect')['aria-current'],'page');
+  assert.equal(get('nav-proxy')['aria-selected'],'true');
+  assert.equal(get('proxy-list').children[0].children[0].children[0].textContent,'ohmytoken');
+  click('nav-data');assert.equal(get('monitor').hidden,false);assert.equal(get('probe').hidden,false);
+  assert.equal(get('tabs-connect').hidden,true);
+  get('nav-monitor').onkeydown({key:'ArrowRight',preventDefault(){}});
+  assert.equal(get('usage').hidden,false);assert.equal(get('probe').hidden,true);
+  click('nav-connect');assert.equal(get('board').hidden,false);
+  click('nav-models');assert.equal(get('search').value,'astra');
+  assert.equal(get('wire-anthropic')['aria-pressed'],'true');
+  click('nav-data');assert.equal(get('nav-usage')['aria-selected'],'true');
+  click('gateway');assert.equal(get('proxy').hidden,false);
+  get('proxy-list').children[0].children[0].children[4].click();
+  assert.equal(get('provider-name').textContent,'ohmytoken');
+  assert.equal(get('nav-access')['aria-selected'],'true');
+});
+
+test('data center keeps usage accessible with no providers and explains legacy gateway',async()=>{
+  const {get,click}=await setup({settings:()=>({providers:[],version:'empty'}),island:()=>false,
+    update_status:()=>({configured:false}),usage:()=>{throw '请先更新本机独立网关到 1.3.0';}},'Linux',performance,true);
+  click('nav-data');assert.equal(get('empty').hidden,false);assert.equal(get('tabs-data').hidden,false);
+  click('nav-usage');await tick();assert.equal(get('empty').hidden,true);
+  assert.match(get('usage').children[0].textContent,/需要 1.3.0 网关/);
+  click('nav-monitor');assert.equal(get('empty').hidden,false);
 });
 
 test('local assets and text-only rendering; only Tauri command transport', () => {
@@ -202,8 +239,9 @@ test('versioned provider edits, validation, presets, copy and operational IPC', 
     },copy:()=>{},probe:()=>{}
   });
   assert.equal(get('nodes').children.length,0);
-  assert.equal(get('empty').hidden,false);
-  click('first-add'); input('name','Test'); input('openai','https://one.example/v1'); input('anthropic','https://two.example');
+  assert.equal(get('empty').hidden,true);
+  assert.equal(get('start').textContent,'＋ 添加服务商');
+  click('start'); input('name','Test'); input('openai','https://one.example/v1'); input('anthropic','https://two.example');
   await click('apply'); assert.equal(version,0);
   get('preset').value='1'; get('preset').onchange(); await click('apply');
   assert.equal(get('provider-name').textContent,'DeepSeek');
@@ -220,6 +258,32 @@ test('versioned provider edits, validation, presets, copy and operational IPC', 
   assert.equal(get('probe').hidden,true);
   click('nav-options'); get('autostart').checked=true; await get('autostart').onchange();
   assert.equal(calls.at(-1).args.enabled,true);
+});
+
+test('onboarding queries only on request, binds model and keeps the key out of provider settings',async()=>{
+  const secret=randomUUID(),pass=randomUUID();let added,chosen;
+  const {get,click,input,calls,store,window}=await setup({settings:({change})=>{
+    if(change)added={...change,id:'local'};
+    return {version:'v1',providers:added?[added]:[]};
+  },discover_models:({request})=>{assert.equal(request.key,secret);assert.equal(request.wire,'anthropic');return {ids:['a','b']};}});
+  window.openProviderForTool('anthropic',v=>{chosen=v;});
+  input('name','My provider');input('anthropic','https://one.example');input('new-key',secret);
+  assert.equal(calls.some(c=>c.name==='discover_models'),false);
+  await click('new-refresh');assert.equal(get('new-list').children.length,2);
+  get('new-list').children[1].click();get('new-remember').checked=true;get('new-remember').onchange();input('new-pass',pass);
+  await click('apply');assert.equal(chosen.node,'local');assert.equal(chosen.model,'b');assert.equal(get('tools').hidden,false);
+  assert.ok(!JSON.stringify(added).includes(secret));assert.ok(!JSON.stringify(calls).includes(pass));
+  assert.equal(get('new-key').value,'');assert.equal(get('new-pass').value,'');
+  assert.equal(store.get('td:model:local:anthropic'),'b');assert.ok(!store.get('turbodesk:v1:local').includes(secret));
+  click('home');assert.match(get('choose').textContent,/^b$/);
+});
+
+test('changing a draft endpoint clears its secret and ignores stale discovery results',async()=>{
+  let release;const {click,input,get}=await setup({discover_models:()=>new Promise(r=>release=r)});
+  click('add');input('openai','https://one.example/v1');input('new-key',randomUUID());
+  const pending=click('new-refresh');input('openai','https://two.example/v1');release({ids:['late']});await pending;
+  assert.equal(get('new-key').value,'');assert.equal(get('new-list').children.length,0);
+  click('dismiss');assert.equal(get('editor').open,false);
 });
 
 test('proxy center copies stable URLs and probes only the chosen provider',async()=>{

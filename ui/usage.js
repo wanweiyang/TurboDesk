@@ -37,6 +37,25 @@
     } catch { toast('用量导出失败，请检查保存位置'); }
   }
 
+  function plot(rows) {
+    const daily=new Map();
+    for(const r of rows)daily.set(r.date,(daily.get(r.date)||0)+r.input+r.output);
+    const points=[...daily].sort(([a],[b])=>a.localeCompare(b)).slice(-30);
+    const chart=el('div','','usage-plot');
+    if(!points.length)return chart;
+    const peak=Math.max(...points.map(x=>x[1]));
+    const bars=el('div','','daily-bars');
+    for(const [day,total] of points){
+      const bar=el('div','','daily-bar');
+      bar.title=`${day} · ${number(total)} Token`;
+      const fill=el('div');fill.style.height=`${peak?100*total/peak:0}%`;
+      bar.append(fill);bars.append(bar);
+    }
+    const legend=el('div','','row between');
+    legend.append(el('small',points[0][0]),el('small',`最近 ${points.length} 个有记录的日期 · 峰值 ${number(peak)} tok`),el('small',points.at(-1)[0]));
+    chart.append(el('h3','每日 Token 用量'),bars,legend);
+    return chart;
+  }
   function display(root, data) {
     const names = new Map(providers.map(p => [p.id,p.name]));
     const describe = {
@@ -75,7 +94,7 @@
         card.append(el('small',name),el('h2',number(count)),el('small',hint));
         summary.append(card);
       }
-      details.replaceChildren(el('h3',`每日明细 · ${rows.length} 组`));
+      details.replaceChildren(plot(rows),el('h3',`每日明细 · ${rows.length} 组`));
       if (!rows.length) {
         details.append(el('small',data.rows.length ? '当前筛选条件下暂无记录。' : '暂无用量记录。通过网关发起对话后，点击刷新查看。'));
         return;
@@ -107,8 +126,9 @@
     try {
       const data = await invoke('usage');
       if (id === generation) display(root,data);
-    } catch {
-      if (id === generation) root.replaceChildren(el('p','无法读取用量，请确认网关正在运行。','error'),action('重试',render));
+    } catch (error) {
+      const message=String(error).includes('更新本机独立网关')?'用量统计需要 1.3.0 网关。当前网关仍可用于实时监控，请在空闲时升级。':'无法读取用量，请确认网关正在运行。';
+      if (id === generation) root.replaceChildren(el('p',message,'error'),action('重试',render));
     }
   }
   window.TDUsage = {render};

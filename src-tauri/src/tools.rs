@@ -35,7 +35,7 @@ fn executable(home: &Path, name: &str) -> Option<PathBuf> {
     if let Some(appdata) = env::var_os("APPDATA") {
         dirs.push(PathBuf::from(appdata).join("npm"));
     }
-    for dir in dirs {
+    for dir in dirs.into_iter().filter(|dir| dir.is_absolute()) {
         for suffix in if cfg!(windows) {
             &[".exe", ".cmd"][..]
         } else {
@@ -61,29 +61,112 @@ fn executable(home: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-fn launch(home: &Path, claude: bool, binary: &Path) -> Result<Value> {
-    // The only shell strings here are literals. Never splice in paths, models, or node IDs.
+// Never use the IPC tool id as a command, bundle name or path. Desktop entries
+// must not fall back to a similarly named CLI (and vice versa).
+enum App {
+    Desktop(&'static str, &'static str), // product name, Linux executable
+    Cli(&'static str),
+}
+
+fn app(id: &str) -> Result<App> {
+    use App::*;
+    Ok(match id {
+        "claude-desktop" => Desktop("Claude", "claude-desktop"),
+        "chatgpt" => Desktop("ChatGPT", "chatgpt-desktop"),
+        "gemini" => Desktop("Gemini", "gemini-desktop"),
+        "deepseek-harness" => Desktop("DeepSeek Harness", "deepseek-harness"),
+        "grok-build" => Desktop("Grok Build", "grok-build"),
+        "hermes" => Desktop("Hermes", "hermes-desktop"),
+        "mimo" => Desktop("MiMo", "mimo-desktop"),
+        "opencode-desktop" => Desktop("OpenCode", "opencode-desktop"),
+        "qoder" => Desktop("Qoder", "qoder"),
+        "workbuddy" => Desktop("WorkBuddy", "workbuddy"),
+        "workbuddy-ai" => Desktop("WorkBuddy AI", "workbuddy-ai"),
+        "grok-bot" => Desktop("Grok Bot", "grok-bot"),
+        "claude" => Cli("claude"),
+        "grok" => Cli("grok"),
+        "mimo-cli" => Cli("mimo"),
+        "openclaw" => Cli("openclaw"),
+        "opencode" => Cli("opencode"),
+        "pi" => Cli("pi"),
+        "qwen" => Cli("qwen"),
+        "codex" => Cli("codex"),
+        _ => return Err("未知工具".into()),
+    })
+}
+
+fn detect(home: &Path, app: &App) -> Option<PathBuf> {
+    let (name, linux) = match app {
+        App::Cli(name) => return executable(home, name),
+        App::Desktop(name, linux) => (*name, *linux),
+    };
+    let _ = (name, linux);
+    #[cfg(target_os = "macos")]
+    return [PathBuf::from("/Applications"), home.join("Applications")]
+        .into_iter()
+        .map(|dir| dir.join(format!("{name}.app")))
+        .find(|bundle| bundle.is_dir() && bundle.join("Contents/Info.plist").is_file());
+    #[cfg(windows)]
+    return ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .flat_map(|root| [root.join("Programs"), root])
+        .map(|dir| dir.join(name).join(format!("{name}.exe")))
+        .find(|path| path.is_file());
+    #[cfg(not(any(windows, target_os = "macos")))]
+    executable(home, linux)
+}
+
+fn launch(home: &Path, app: &App, binary: &Path) -> Result<Value> {
+    if matches!(app, App::Desktop(..)) {
+        #[cfg(target_os = "macos")]
+        {
+            if !Command::new("/usr/bin/open")
+                .arg(binary)
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                return Err("无法启动应用，请检查安装与权限。".into());
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut child = Command::new(binary)
+                .current_dir(home)
+                .spawn()
+                .map_err(|_| "无法启动应用，请检查安装与权限。")?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        return Ok(json!({"launched":true}));
+    }
+    // Use the detected absolute executable, never a second shell PATH lookup.
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = Command::new("/usr/bin/osascript");
-        c.args([
-            "-e",
-            if claude {
-                r#"tell application "Terminal" to do script "cd ~ && claude""#
-            } else {
-                r#"tell application "Terminal" to do script "cd ~ && codex""#
-            },
-            "-e",
-            r#"tell application "Terminal" to activate"#,
-        ]);
+        c.arg("-e")
+            .arg(
+                r#"on run argv
+            set cli to quoted form of (item 1 of argv)
+            tell application "Terminal" to do script ("cd ~ && " & cli)
+            tell application "Terminal" to activate
+        end run"#,
+            )
+            .arg(binary);
         c
     };
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
-        let mut c = Command::new("cmd.exe");
+        let mut c = Command::new(
+            PathBuf::from(env::var_os("SystemRoot").ok_or(IO)?).join("System32/cmd.exe"),
+        );
         c.creation_flags(0x10)
-            .args(["/d", "/k", if claude { "claude" } else { "codex" }]);
+            .env("TURBODESK_CLI_PATH", binary)
+            .raw_arg(r#"/d /v:off /s /k ""%TURBODESK_CLI_PATH%"""#);
         c
     };
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -101,7 +184,6 @@ fn launch(home: &Path, claude: bool, binary: &Path) -> Result<Value> {
         c.arg(arg).arg(binary);
         c
     };
-    let _ = (binary, claude);
     let mut child = cmd
         .current_dir(home)
         .spawn()
@@ -208,10 +290,49 @@ fn codex_config(
     source: &str,
     target: &Value,
     restore: bool,
-    managed: bool,
+    snapshot: Option<&Value>,
+    capabilities: &[String],
+    notes: &mut Vec<String>,
 ) -> Result<(String, Value)> {
     let mut doc = source.parse::<DocumentMut>().map_err(|_| INVALID)?;
     let mut before = json!({"hadTable":doc.contains_key("model_providers")});
+    // Only claim keys we inserted. This also works when upgrading a backup
+    // created before capability support, or adding options on a later apply.
+    for (cap, key, setting) in [
+        ("context1m", "model_context_window", value(1_000_000_i64)),
+        ("webSearch", "web_search", value("live")),
+    ] {
+        let owned = snapshot.and_then(|s| s.get(key)).is_some();
+        let matches = doc.get(key).is_some_and(|item| match key {
+            "web_search" => item.as_str() == Some("live"),
+            _ => item.as_integer() == Some(1_000_000),
+        });
+        if restore {
+            if owned && matches {
+                doc.remove(key);
+                notes.push(format!("删除本应用添加的 {key}"));
+            } else if owned {
+                notes.push(format!("{key} 已由外部修改，保留现状"));
+            }
+        } else if capabilities.iter().any(|c| c == cap) {
+            if doc.contains_key(key) && !matches {
+                return Err(format!(
+                    "已有不同的 {key}，未覆盖。请取消勾选或手动检查 Codex 配置。"
+                ));
+            }
+            notes.push(format!(
+                "{key} = {}{}",
+                setting.to_string().trim(),
+                if matches { "（已有）" } else { "" }
+            ));
+            if !matches {
+                doc[key] = setting;
+                before[key] = Value::Null;
+            }
+        } else if owned && matches {
+            notes.push(format!("保留已写入的 {key}（恢复备份可移除）"));
+        }
+    }
     for key in ["model", "model_provider"] {
         before[key] = match doc.get(key) {
             None => Value::Null,
@@ -229,7 +350,7 @@ fn codex_config(
     let providers = doc["model_providers"].as_table_mut().ok_or(INVALID)?;
     if let Some(old) = providers.get(PROVIDER) {
         let t = old.as_table().ok_or(INVALID)?;
-        if !managed
+        if snapshot.is_none()
             || t.len() != 4
             || [
                 ("name", "TurboDesk"),
@@ -273,27 +394,34 @@ fn manage(
     node: &str,
     model: &str,
     confirmation: Option<&str>,
+    capabilities: &[String],
 ) -> Result<Value> {
-    let (claude, dir, file) = match tool {
-        "claude" => (true, home.join(".claude"), "settings.json"),
-        "codex" => (false, home.join(".codex"), "config.toml"),
-        _ => return Err("未知工具".into()),
-    };
-    let path = dir.join(file);
-    let backup = dir.join(format!("{file}.turbodesk.bak"));
+    let app = app(tool)?;
     if action == "launch" {
         return launch(
             home,
-            claude,
-            &executable(home, tool).ok_or("未检测到 CLI，请检查安装及 PATH。")?,
+            &app,
+            &detect(home, &app).ok_or("未检测到应用，请检查安装位置或 PATH。")?,
         );
     }
+    let (claude, dir, file) = match tool {
+        "claude" => (true, home.join(".claude"), "settings.json"),
+        "codex" => (false, home.join(".codex"), "config.toml"),
+        _ if action == "status" => {
+            return Ok(
+                json!({"binary":detect(home,&app),"path":null,"backup":false,"configured":false}),
+            )
+        }
+        _ => return Err("该应用仅支持检测与启动。".into()),
+    };
+    let path = dir.join(file);
+    let backup = dir.join(format!("{file}.turbodesk.bak"));
     if dir.is_symlink() {
         return Err(IO.into());
     }
     if action == "status" {
         return Ok(
-            json!({"binary":executable(home,tool),"path":path,"backup":backup.is_file(),"configured":path.is_file()}),
+            json!({"binary":detect(home,&app),"path":path,"backup":backup.is_file(),"configured":path.is_file()}),
         );
     }
     let restore = match action {
@@ -301,6 +429,15 @@ fn manage(
         "preview" | "apply" => false,
         _ => return Err("未知操作".into()),
     };
+    if capabilities.len() > 3
+        || capabilities.iter().enumerate().any(|(i, c)| {
+            capabilities[..i].contains(c)
+                || !matches!(c.as_str(), "image" | "context1m" | "webSearch")
+        })
+    {
+        return Err("未知能力选项。".into());
+    }
+    let mut notes = Vec::<String>::new();
     let source = read(&path)?;
     let saved = read(&backup)?;
     let snapshot = saved
@@ -315,6 +452,9 @@ fn manage(
             || !b["existed"].is_boolean()
             || b.get("model").is_none()
             || b.get(other).is_none()
+            || ["web_search", "model_context_window"]
+                .iter()
+                .any(|k| b.get(*k).is_some_and(|v| !v.is_null()))
         {
             return Err(INVALID.into());
         }
@@ -322,7 +462,7 @@ fn manage(
         scalar(&b[other])?;
     }
     let target = if restore {
-        snapshot.ok_or("没有可恢复的备份。")?
+        snapshot.clone().ok_or("没有可恢复的备份。")?
     } else {
         if node != "auto" && !crate::client::valid_id(node) {
             return Err("请选择有效节点。".into());
@@ -353,7 +493,30 @@ fn manage(
             "http://127.0.0.1:8787/{node}/{}",
             if claude { "anthropic" } else { "v1" }
         );
-        json!({"base":base,"model":model,"model_provider":PROVIDER})
+        let mut selected = model.to_owned();
+        for option in capabilities {
+            match option.as_str() {
+                "image" => notes.push("Image：由客户端和上游模型决定，不写入开关".into()),
+                "webSearch" if claude => {
+                    notes.push("Web Search：不修改 Claude 工具权限，需上游支持".into())
+                }
+                "context1m" if claude => {
+                    if matches!(
+                        model,
+                        "sonnet" | "opus" | "claude-sonnet-4-6" | "claude-opus-4-6"
+                    ) {
+                        selected.push_str("[1m]");
+                    } else {
+                        notes.push("1M：不为未确认的模型或路由别名追加 [1m]".into());
+                    }
+                }
+                _ => (),
+            }
+        }
+        if !capabilities.is_empty() {
+            notes.push("能力取决于实际模型、服务商与账户，配置不会扩展上游限制".into());
+        }
+        json!({"base":base,"model":selected,"model_provider":PROVIDER})
     };
     let (text, mut before) = if claude {
         claude_config(source.as_deref().unwrap_or("{}"), &target, restore)?
@@ -362,24 +525,30 @@ fn manage(
             source.as_deref().unwrap_or(""),
             &target,
             restore,
-            saved.is_some(),
+            snapshot.as_ref(),
+            capabilities,
+            &mut notes,
         )?
     };
     let digest = format!(
         "{:x}",
-        Sha256::digest(json!([tool, restore, source, saved, target]).to_string())
+        Sha256::digest(json!([tool, restore, source, saved, target, capabilities]).to_string())
     );
     if matches!(action, "preview" | "previewRestore") {
-        let changes = if restore {
+        let mut changes = if restore {
             "恢复首次接入前的模型、入口及提供商选择；其他设置保留。".into()
         } else if claude {
             format!(
-                "env.ANTHROPIC_BASE_URL = {} · model = {model}",
-                target["base"]
+                "env.ANTHROPIC_BASE_URL = {} · model = {}",
+                target["base"], target["model"]
             )
         } else {
             format!("model = {model} · model_provider = turbodesk · base_url = {} · wire_api = responses · env_key = TURBODESK_API_KEY",target["base"])
         };
+        for note in notes {
+            changes.push_str(" · ");
+            changes.push_str(&note);
+        }
         return Ok(json!({"confirmation":digest,"changes":changes,"path":path,"backup":backup}));
     }
     if confirmation != Some(digest.as_str()) || read(&path)? != source || read(&backup)? != saved {
@@ -392,6 +561,18 @@ fn manage(
         before["tool"] = json!(tool);
         before["existed"] = json!(source.is_some());
         write(&backup, &before.to_string())?;
+    } else if !restore && !claude {
+        let mut updated = snapshot.ok_or(INVALID)?;
+        let mut changed = false;
+        for key in ["web_search", "model_context_window"] {
+            if before.get(key).is_some() && updated.get(key).is_none() {
+                updated[key] = Value::Null;
+                changed = true;
+            }
+        }
+        if changed {
+            write(&backup, &updated.to_string())?;
+        }
     }
     if restore && target["existed"] == false && matches!(text.trim(), "{}" | "") {
         if source.is_some() {
@@ -413,6 +594,7 @@ pub fn tools(
     node: Option<String>,
     model: Option<String>,
     confirmation: Option<String>,
+    capabilities: Option<Vec<String>>,
 ) -> Result<Value> {
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().map_err(|_| "工具配置锁异常")?;
@@ -426,6 +608,7 @@ pub fn tools(
         node.as_deref().unwrap_or_default(),
         model.as_deref().unwrap_or_default(),
         confirmation.as_deref(),
+        capabilities.as_deref().unwrap_or_default(),
     )
 }
 
@@ -468,7 +651,7 @@ mod tests {
             fs::create_dir(path.parent().unwrap()).unwrap();
             fs::write(&path, original).unwrap();
             let run = |action, model, confirmation: Option<&str>| {
-                manage(&home, action, tool, "auto", model, confirmation)
+                manage(&home, action, tool, "auto", model, confirmation, &[])
             };
             let preview = run("preview", "one", None).unwrap();
             assert!(!preview.to_string().contains("keep"));
@@ -507,6 +690,134 @@ mod tests {
     }
 
     #[test]
+    fn launch_catalog_is_closed_and_desktop_settings_are_off_limits() {
+        for id in [
+            "claude-desktop",
+            "chatgpt",
+            "gemini",
+            "deepseek-harness",
+            "grok-build",
+            "hermes",
+            "mimo",
+            "opencode-desktop",
+            "qoder",
+            "workbuddy",
+            "workbuddy-ai",
+            "grok-bot",
+        ] {
+            assert!(matches!(app(id), Ok(App::Desktop(..))));
+            assert!(manage(Path::new("."), "preview", id, "auto", "model", None, &[]).is_err());
+        }
+        for id in [
+            "claude", "grok", "mimo-cli", "openclaw", "opencode", "pi", "qwen", "codex",
+        ] {
+            assert!(matches!(app(id), Ok(App::Cli(_))));
+        }
+        for id in ["../codex", "claude --help", "dsh", "cmd.exe", "grok;echo"] {
+            assert!(app(id).is_err());
+        }
+    }
+
+    #[test]
+    fn capabilities_bound_to_preview_and_added_after_initial_backup() {
+        let home = mock_home();
+        let caps = ["image".into(), "context1m".into(), "webSearch".into()];
+        let run = |action, confirmation: Option<&str>, selected: &[String]| {
+            manage(
+                &home,
+                action,
+                "codex",
+                "auto",
+                "model",
+                confirmation,
+                selected,
+            )
+        };
+        let first = run("preview", None, &[]).unwrap();
+        run("apply", first["confirmation"].as_str(), &[]).unwrap();
+        let p = run("preview", None, &caps).unwrap();
+        let changes = p["changes"].as_str().unwrap();
+        assert!(
+            changes.contains("web_search")
+                && changes.contains("1000000")
+                && changes.contains("Image")
+        );
+        assert!(run("apply", p["confirmation"].as_str(), &caps[1..]).is_err());
+        run("apply", p["confirmation"].as_str(), &caps).unwrap();
+        let path = home.join(".codex/config.toml");
+        let config = fs::read_to_string(&path).unwrap();
+        let doc = config.parse::<DocumentMut>().unwrap();
+        assert_eq!(doc["web_search"].as_str(), Some("live"));
+        assert_eq!(doc["model_context_window"].as_integer(), Some(1_000_000));
+        assert!(!config.contains("image"));
+        fs::write(&path, config.replace("live", "disabled")).unwrap();
+        assert!(run("preview", None, &caps).is_err());
+        let p = run("previewRestore", None, &[]).unwrap();
+        run("restore", p["confirmation"].as_str(), &[]).unwrap();
+        let restored = fs::read_to_string(&path).unwrap();
+        assert!(restored.contains("disabled") && !restored.contains("model_context_window"));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn codex_existing_preferences_are_not_claimed() {
+        let target = json!({"base":"http://127.0.0.1:8787/auto/v1"});
+        let caps = ["context1m".into(), "webSearch".into()];
+        let original = "web_search = 'live'\nmodel_context_window = 1_000_000\n";
+        let (text, before) =
+            codex_config(original, &target, false, None, &caps, &mut vec![]).unwrap();
+        let (restored, _) =
+            codex_config(&text, &before, true, Some(&before), &[], &mut vec![]).unwrap();
+        assert_eq!(restored, original);
+        assert!(codex_config(
+            "model_context_window=123",
+            &target,
+            false,
+            None,
+            &caps,
+            &mut vec![]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn claude_context_suffix_is_limited_to_known_models() {
+        let home = mock_home();
+        for (model, suffix) in [
+            ("claude-sonnet-4-6", true),
+            ("opus", true),
+            ("my-route", false),
+        ] {
+            let caps = ["context1m".into(), "image".into(), "webSearch".into()];
+            let p = manage(&home, "preview", "claude", "auto", model, None, &caps).unwrap();
+            manage(
+                &home,
+                "apply",
+                "claude",
+                "auto",
+                model,
+                p["confirmation"].as_str(),
+                &caps,
+            )
+            .unwrap();
+            let text = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
+            assert_eq!(text.contains("[1m]"), suffix);
+            assert!(!text.contains("image") && !text.contains("web_search"));
+        }
+        assert!(manage(
+            &home,
+            "preview",
+            "claude",
+            "auto",
+            "opus",
+            None,
+            &["other".into()]
+        )
+        .is_err());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn reject_invalid_input_and_conflicting_settings() {
         let home = mock_home();
         for (tool, node, model) in [
@@ -514,18 +825,20 @@ mod tests {
             ("claude", "../", "model"),
             ("codex", "a", "m\n[x]"),
         ] {
-            assert!(manage(&home, "preview", tool, node, model, None).is_err());
+            assert!(manage(&home, "preview", tool, node, model, None, &[]).is_err());
         }
         assert!(claude_config(r#"{"env":{"ANTHROPIC_API_KEY":""}}"#, &json!({}), false).is_err());
         assert!(codex_config(
             "[model_providers.turbodesk]\nname='foreign'",
             &json!({}),
             false,
-            false
+            None,
+            &[],
+            &mut vec![]
         )
         .is_err());
         assert!(claude_config("bad", &json!({}), false).is_err());
-        assert!(codex_config("[bad", &json!({}), false, false).is_err());
+        assert!(codex_config("[bad", &json!({}), false, None, &[], &mut vec![]).is_err());
         fs::remove_dir(home).unwrap();
     }
 }

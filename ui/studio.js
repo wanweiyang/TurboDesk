@@ -115,7 +115,7 @@
     input.oninput=()=>{assistantDraft=input.value;draw();};picker.onchange=()=>{instruction=picker.value;draw();};
     const prepare=action('写入对话草稿',async()=>{
       if(blocked())return toast('请等待当前操作完成');
-      if(!selected?.enabled||!channel().model||!session().key)return toast('请先在模型中心选择可用模型');
+      if(!selected?.enabled||!channel().model||!session().key)return toast('请先在接入中心的模型目录选择可用模型');
       if(!assistantDraft.trim())return toast('请填写待处理内容');
       if(thread().draft && thread().draft!==assistantDraft && !await ask('覆盖原草稿？','此前未发送的草稿将被替换。'))return;
       thread().draft=generate();assistantDraft='';navigate('chat');$('draft').focus();

@@ -62,7 +62,7 @@
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$/.test(alias)) return toast('别名以字母或数字开头，只能包含字母、数字、点、冒号、下划线和短横线。');
     if (!candidates.length || candidates.some(c => !/^[!-~]{1,256}$/.test(c.model))) return toast('请填写每个候选的模型 ID。');
     if (new Set(candidates.map(c => JSON.stringify(c))).size !== candidates.length) return toast('请移除重复候选。');
-    if (!candidates.every(unlocked)) return toast('请先在接入页为每个候选服务商填写或解锁密钥。');
+    if (!candidates.every(unlocked)) return toast('请先在接入中心为每个候选服务商填写或解锁密钥。');
     const id = ++generation;
     if (!await ask('启用本机路由？', '持有本机令牌的程序可使用已选服务商的额度。' + (fallback ? '限流时，相同请求可能会发送给下一候选。' : '每种协议只会使用首个匹配的候选。')) || id !== generation) return;
     if (!token) generate();

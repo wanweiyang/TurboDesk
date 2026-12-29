@@ -55,7 +55,7 @@ impl Sidecar {
         }
     }
 }
-// No shell, external URLs, API keys or arbitrary arguments are accepted by the settings helper.
+// Only server-defined subcommands; request bodies use anonymous pipes, not argv.
 fn configuration(change: Value) -> Result<Value, String> {
     static WRITER: Mutex<()> = Mutex::new(());
     let _guard = WRITER.lock().map_err(|_| "配置锁异常")?;
@@ -81,6 +81,21 @@ fn helper(command: &'static str, change: Value) -> Result<Value, String> {
         return Err(msg.into());
     }
     Ok(res)
+}
+#[tauri::command]
+async fn discover_models(window: tauri::WebviewWindow, request: Value) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("仅主窗口可以查询目录".into());
+    }
+    static BUSY: Mutex<()> = Mutex::new(());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = BUSY
+            .try_lock()
+            .map_err(|_| "上次目录查询还未结束，请稍后再试")?;
+        helper("--discover", request)
+    })
+    .await
+    .map_err(|_| "目录查询失败")?
 }
 #[tauri::command]
 async fn compare_routes(
@@ -246,6 +261,7 @@ fn main() {
             client::router,
             client::usage,
             settings,
+            discover_models,
             compare_routes,
             copy,
             autostart,

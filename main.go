@@ -224,6 +224,11 @@ func makeTableWith(items []provider, tr http.RoundTripper, invalid bool, secrets
 func main() {
 	var owner io.Reader
 	switch {
+	case len(os.Args) == 2 && os.Args[1] == "--discover":
+		if err := discoverModels(os.Stdin, os.Stdout); err != nil {
+			log.Fatal("model discovery failed")
+		}
+		return
 	case len(os.Args) == 2 && os.Args[1] == "--compare":
 		if err := compareRoutes(os.Stdin, os.Stdout); err != nil {
 			log.Fatal(err)
@@ -239,7 +244,7 @@ func main() {
 	case len(os.Args) == 1 || len(os.Args) == 2 && os.Args[1] == "--background":
 		// Standalone gateways are not owned by a desktop process.
 	default:
-		log.Fatal("Usage: TurboDesk [--background|--sidecar|--settings|--compare]")
+		log.Fatal("Usage: TurboDesk [--background|--sidecar|--settings|--compare|--discover]")
 	}
 	path, err := configFile()
 	if err != nil {

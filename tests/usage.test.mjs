@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../ui/usage.js',import.meta.url),'utf8');
-const el = (tag,textContent='',className='') => ({tag,textContent,className,children:[],
+const el = (tag,textContent='',className='') => ({tag,textContent,className,children:[],style:{},
   append(...items){ this.children.push(...items); },
   replaceChildren(...items){ this.children = items; }
 });

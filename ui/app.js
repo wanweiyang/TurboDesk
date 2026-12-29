@@ -4,7 +4,10 @@
 const {invoke, Channel} = window.__TAURI__.core;
 const $ = id => document.getElementById(id);
 const mac = /Mac/.test(navigator.platform);
-const pages = ['chat','history','access','models','router','proxy','tools','usage','monitor','studio','options'];
+const pages = ['chat','history','board','access','models','router','proxy','tools','usage','monitor','studio','options'];
+const centers = {connect:['board','access','models','proxy'], data:['monitor','usage']};
+const lastTab = {connect:'board', data:'monitor'};
+const centerOf = name => Object.keys(centers).find(id=>centers[id].includes(name));
 const wires = ['openai','anthropic'];
 const presets = [
   {name:''},
@@ -27,7 +30,11 @@ function session(p = selected) {
 }
 function channel() {
   const {channels,wire} = session();
-  if (!channels.has(wire)) channels.set(wire, {model:'', manual:'', search:'', limit:60, threads:new Map()});
+  if (!channels.has(wire)) {
+    let model='';
+    try { model=localStorage.getItem(`td:model:${selected.id}:${wire}`)||''; } catch {}
+    channels.set(wire, {model, manual:model, search:'', limit:60, threads:new Map()});
+  }
   return channels.get(wire);
 }
 function thread() {
@@ -77,7 +84,7 @@ function renderRail() {
     const btn = action('', () => {
       if (blocked()) return;
       selected = p;
-      navigate(!p.enabled || ['monitor','proxy','options'].includes(page) ? 'access' : page);
+      navigate(!p.enabled || ['monitor','usage','options'].includes(page) ? 'access' : page);
     });
     btn.append(el('span', p.name));
     if (!p.enabled) btn.append(el('small','已停用','push'));
@@ -104,7 +111,7 @@ function renderRail() {
 function navigate(next) {
   if(window.TDStudio?.busy()){toast('请先停止助手回答');return;}
   page = next;
-  const empty = !selected && ['chat','access','models','proxy','monitor'].includes(page);
+  const empty = !selected && ['access','models','proxy','monitor'].includes(page);
   $('empty').hidden = !empty;
   // Hidden panels should not retain credentials, deleted conversations or
   // event handlers for a different provider. Restore only the active session.
@@ -118,16 +125,28 @@ function navigate(next) {
     $('catalog').replaceChildren();
     $('manual').value = $('search').value = '';
   }
+  const center = centerOf(page);
+  if (center === 'data') lastTab.data = page;
+  for (const id of Object.keys(centers)) {
+    $('tabs-'+id).hidden = center !== id;
+    $('nav-'+id).setAttribute('aria-current',center===id?'page':'false');
+  }
   for (const name of pages) {
     $(name).hidden = empty || name !== page;
-    $('nav-' + name).setAttribute('aria-current', name === page ? 'page' : 'false');
+    const button=$('nav-'+name);
+    if(centerOf(name)) {
+      button.setAttribute('aria-selected',String(name===page));
+      button.tabIndex=name===page?0:-1;
+    } else button.setAttribute('aria-current',name===page?'page':'false');
   }
-  $('title').textContent = $('nav-' + page).textContent;
-  $('route').hidden = empty || !['chat','access','models'].includes(page);
+  $('title').textContent = page==='chat'?'工作台':$('nav-' + (center || page)).textContent;
+  $('route').hidden = !selected || !['chat','access','models'].includes(page);
   $('probe').hidden = empty || page !== 'monitor';
   $('inactive').hidden = $('route').hidden || selected.enabled;
   renderRail();
   window.TDVoice?.sync();
+  if(page==='board') renderBoard();
+  else $('board-grid').replaceChildren();
   if(page==='history')window.TDHistory?.render();
   if(page==='tools')window.TDTools?.render();
   if(page==='router')window.TDRouter?.render();
@@ -135,6 +154,7 @@ function navigate(next) {
   if(page==='studio')window.TDStudio?.render();
   if (!selected) {
     $('endpoints').replaceChildren(); $('metrics').replaceChildren(); $('proxy-list').replaceChildren();
+    if(page==='chat')renderChat();
     return;
   }
   if (page === 'access') renderAccess();
@@ -144,12 +164,34 @@ function navigate(next) {
   if (page === 'monitor') renderMetrics();
 }
 for (const name of pages) $('nav-' + name).onclick = () => navigate(name);
+$('home').onclick=()=>navigate('chat');
+$('nav-chat').onclick=async()=>{
+  if(pendingChat){navigate('chat');return;}
+  if(blocked())return;
+  if(selected){
+    const t=thread();
+    if((t.messages.length||t.draft)&&!await ask('开始新对话？','将清空当前模型的临时对话和草稿，已保存的历史不变。'))return;
+    window.TDVoice?.cancel();channel().threads.delete(channel().model);
+  }
+  navigate('chat');$('draft').focus();
+};
+window.addEventListener('keydown',e=>{
+  if((e.metaKey||e.ctrlKey)&&e.key?.toLowerCase()==='n'&&!e.isComposing&&!document.querySelector('dialog[open]')){e.preventDefault();$('nav-chat').click();}
+});
+for(const [id,tabs] of Object.entries(centers)) {
+  $('nav-'+id).onclick=()=>navigate(lastTab[id]);
+  for(const [i,name] of tabs.entries()) $('nav-'+name).onkeydown=e=>{
+    const target={ArrowLeft:(i+tabs.length-1)%tabs.length,ArrowRight:(i+1)%tabs.length,Home:0,End:tabs.length-1}[e.key];
+    if(target===undefined)return;
+    e.preventDefault();navigate(tabs[target]);$('nav-'+tabs[target]).focus();
+  };
+}
 for (const wire of wires) $('wire-' + wire).onclick = () => {
   if (blocked() || !selected[wire]) return;
   session().wire = wire;
   navigate(page);
 };
-$('gateway').onclick = () => navigate('proxy');
+$('to-proxy').onclick = $('gateway').onclick = () => navigate('proxy');
 $('current').onclick = () => navigate('access');
 $('enable').onclick = () => { if (!blocked()) editProvider(selected); };
 
@@ -207,7 +249,7 @@ function readProxyForm() {
   else if ($('proxy-clear').checked) proxyPassword = '';
   return { setting: { mode, host, port, username }, password: proxyPassword };
 }
-async function settings(change = null, comparison = false) {
+async function settings(change = null, comparison = false, onboarding = null) {
   if (blocked()) return;
   syncing = true;
   renderRail();
@@ -237,12 +279,28 @@ async function settings(change = null, comparison = false) {
     providers = next;
     $('issue').hidden = true;
     if (change) {
+      let extra='';
+      if(added && onboarding){
+        const {wire,key,pass,model,ids,quick}=onboarding;
+        const state=session(added);state.wire=wire;
+        if(added.enabled)state.key=key;
+        if(model){
+          const c=channel();c.model=c.manual=model;if(ids.length)c.ids=ids;
+          try{localStorage.setItem(`td:model:${added.id}:${wire}`,model);}catch{extra='，默认模型未能持久保存';}
+        }
+        if(pass){
+          try{const name=storageName(added.id);localStorage.setItem(name,await seal(name,pass,key));}
+          catch{extra='，密钥加密失败，请在接入中心重新保存';}
+        }
+        if(quick)quick.callback({node:added.id,model,wire});
+      }
       $(comparison?'compare':'editor').close();
-      page = comparison?'proxy':'access';
+      if(!comparison)resetOnboard();
+      page = comparison?'proxy':onboarding?.quick?'tools':'access';
       if (change.action === 'delete') {
-        try { localStorage.removeItem(storageName(change.id)); toast('服务商已删除'); }
+        try { localStorage.removeItem(storageName(change.id));for(const wire of wires)localStorage.removeItem(`td:model:${change.id}:${wire}`);toast('服务商已删除'); }
         catch { toast('服务商已删除，但未能清理本机密文。'); }
-      } else toast(comparison?'已保存出站线路，新请求生效':'服务商配置已保存');
+      } else toast(comparison?'已保存出站线路，新请求生效':'服务商配置已保存'+extra);
     }
   } catch {
     if (change) $(comparison?'compare-status':'editor-error').textContent = '保存失败，请核对地址、代理设置和名称。若配置已变化，请取消并重新读取。';
@@ -279,29 +337,90 @@ function fillProvider(p) {
   updateProxyFields();
   $('editor-error').textContent = '';
 }
-function editProvider(p) {
+let quickTool=null, draftRevision=0, draftIDs=[];
+function resetOnboard(){
+  quickTool=null;
+  for(const id of ['new-key','new-pass','new-model','proxy-pass'])$(id).value='';
+  $('new-key').type='text';$('new-mask').textContent='隐藏';
+  $('new-pass').hidden=true;$('new-remember').checked=false;
+  invalidateDraft();
+}
+function invalidateDraft(){
+  draftRevision++;draftIDs=[];$('new-list').replaceChildren();$('new-model').value='';
+  $('new-info').textContent='可查询真实目录，也可手动填写模型 ID。不填写密钥时只保存节点。';
+  $('new-refresh').disabled=false;
+}
+function drawDraftIDs(){
+  const term=$('new-model').value.trim().toLowerCase();
+  const shown=draftIDs.filter(id=>id.toLowerCase().includes(term));
+  $('new-list').replaceChildren(...shown.slice(0,80).map(id=>action(id,()=>{
+    $('new-model').value=id;
+    for(const btn of $('new-list').children)btn.setAttribute('aria-pressed',String(btn.textContent===id));
+  },'plain')));
+  $('new-info').textContent=`${shown.length} / ${draftIDs.length} 个模型 · 输入筛选，点击设为默认${shown.length>80?'（显示前 80 个）':''}`;
+}
+function chooseWire(){
+  $('new-wire').value=quickTool?.wire||(!$('openai').value.trim()&&$('anthropic').value.trim()?'anthropic':'openai');
+  $('new-wire').disabled=!!quickTool;
+}
+function draftBases(){return {openai:$('openai').value.trim(),anthropic:$('anthropic').value.trim()};}
+$('new-refresh').onclick=async()=>{
+  const bases=draftBases(),wire=$('new-wire').value,key=$('new-key').value.trim(),proxy=readProxyForm();
+  const info=$('new-info');$('editor-error').textContent='';
+  if(!validateBases(bases)||!bases[wire])return info.textContent='请填写所选协议的可信 HTTPS 地址。';
+  if(!validKey(key))return info.textContent='请先填写 API Key。';
+  if(proxy.error)return info.textContent=proxy.error;
+  const revision=++draftRevision;
+  $('new-refresh').disabled=true;info.textContent='正在查询 '+new URL(bases[wire]).host+' …';
+  draftIDs=[];$('new-list').replaceChildren();
+  try{
+    const {ids}=await invoke('discover_models',{request:{...bases,wire,key,proxy:proxy.setting,proxyPassword:proxy.password||''}});
+    if(revision!==draftRevision)return;
+    if(!Array.isArray(ids)||!ids.length||ids.some(x=>typeof x!=='string'||x.includes(key)))throw Error();
+    draftIDs=ids;drawDraftIDs();
+  }catch(e){if(revision===draftRevision)info.textContent=requestError(e,'目录不可用，请检查地址或手动填写模型 ID。');}
+  finally{if(revision===draftRevision)$('new-refresh').disabled=false;}
+};
+$('new-model').oninput=()=>{if(draftIDs.length)drawDraftIDs();};
+$('new-remember').onchange=()=>{ $('new-pass').hidden=!$('new-remember').checked;if($('new-pass').hidden)$('new-pass').value=''; };
+$('new-mask').onclick=()=>{const hide=$('new-key').type==='text';$('new-key').type=hide?'password':'text';$('new-mask').textContent=hide?'显示':'隐藏';};
+for(const id of ['openai','anthropic','new-key','proxy-host','proxy-port','proxy-user'])$(id).oninput=()=>{
+  if(editing)return;
+  if(id==='openai'||id==='anthropic'){chooseWire();$('new-key').value=$('new-pass').value='';}
+  invalidateDraft();
+};
+$('new-wire').onchange=invalidateDraft;
+function editProvider(p,quick=null) {
   if (blocked() || version == null) return;
+  resetOnboard();quickTool=quick;
   editing = p;
+  $('onboard').hidden=!!p;
+  $('apply').textContent=quick?'保存并返回应用':p?'保存':'保存并使用';
   $('edit-title').textContent = p ? '编辑服务商' : '添加服务商';
   $('preset-label').hidden = $('openai').readOnly = $('anthropic').readOnly = !!p;
   $('preset').value = '0';
   $('delete-provider').hidden = !p;
   fillProvider(p || presets[0]);
+  chooseWire();
   $('editor').showModal();
 }
+window.openProviderForTool=(wire,callback)=>editProvider(null,{wire,callback});
 $('reload').onclick = $('retry').onclick = () => settings();
 $('first-add').onclick = $('add').onclick = () => editProvider();
 $('edit').onclick = () => editProvider(selected);
-$('preset').onchange = () => fillProvider(presets[$('preset').value]);
+$('preset').onchange = () => {
+  fillProvider(presets[$('preset').value]);$('new-key').value=$('new-pass').value='';chooseWire();invalidateDraft();
+};
 $('enabled').onchange = () => { $('keepalive').disabled = !$('enabled').checked; };
 $('proxy-mode').onchange = () => {
+  if(!editing)invalidateDraft();
   if ($('proxy-mode').value === 'direct') $('proxy-clear').checked = false;
   $('proxy-clear-label').hidden = $('proxy-mode').value === 'direct' || !editing?.proxyHasPassword;
   updateProxyFields();
 };
-$('proxy-pass').oninput = () => { if ($('proxy-pass').value) $('proxy-clear').checked = false; };
-$('dismiss').onclick = () => $('editor').close();
-$('editor').oncancel = e => { if (syncing) e.preventDefault(); };
+$('proxy-pass').oninput = () => { if ($('proxy-pass').value) $('proxy-clear').checked = false;if(!editing)invalidateDraft(); };
+$('dismiss').onclick = () => {resetOnboard();$('editor').close();};
+$('editor').oncancel = e => { if (syncing) e.preventDefault();else resetOnboard(); };
 $('apply').onclick = () => {
   const proxyForm = readProxyForm();
   if (proxyForm.error) { $('editor-error').textContent = proxyForm.error; return; }
@@ -311,13 +430,22 @@ $('apply').onclick = () => {
     if (proxyForm.password !== undefined) meta.proxyPassword = proxyForm.password;
     return settings({action:'update', id:editing.id, ...meta});
   }
-  const bases = {openai:$('openai').value.trim(),anthropic:$('anthropic').value.trim()};
+  const bases = draftBases();
   if (!validateBases(bases)) {
     $('editor-error').textContent = '请使用同一公网域名的 HTTPS 地址，不含端口、凭据、参数或片段。';
     return;
   }
   if (proxyForm.password !== undefined) meta.proxyPassword = proxyForm.password;
-  return settings({action:'add', ...meta, ...bases});
+  const key=$('new-key').value.trim(),model=$('new-model').value.trim(),wire=$('new-wire').value;
+  const pass=$('new-remember').checked?$('new-pass').value:'';
+  const error=msg=>{$('editor-error').textContent=msg;};
+  if((key||model||quickTool)&&!bases[wire])return error('请填写所选协议的上游地址。');
+  if(key&&!validKey(key))return error('请检查 API Key，不能包含空格。');
+  if(key&&(!meta.enabled||[meta.name,model,...Object.values(bases)].some(v=>v.includes(key))))return error('请启用节点，密钥只能填写在 API Key 栏。');
+  if(model&&(!/^[!-~]{1,512}$/.test(model)||model.startsWith('sk-')))return error('请填写有效的模型 ID，不要填写密钥。');
+  if(quickTool&&(!meta.enabled||!model||wire!==quickTool.wire))return error('请选择应用支持的协议、启用服务商并填写模型 ID。');
+  if($('new-remember').checked&&(!key||[...pass.trim()].length<12||pass.trim()===key))return error('请填写密钥，并设置至少 12 个字符的独立口令。');
+  return settings({action:'add', ...meta, ...bases},false,{wire,key,model,pass,ids:draftIDs,quick:quickTool});
 };
 $('delete-provider').onclick = async () => {
   if (editing && await ask(`删除 ${editing.name}？`, `节点 ${editing.id} 的接入地址将失效，临时对话和本机加密密钥也会删除。已保存的历史需单独删除。`)) {
@@ -474,6 +602,79 @@ function selectModel(raw) {
   navigate('chat');
   $('draft').focus();
 }
+const boardStats = new Map();
+function updateBoardStats() {
+  if (page !== 'board') return;
+  $('model-probe').disabled = measuring !== null || !providers.some(p=>p.enabled);
+  $('model-probe').textContent = measuring !== null ? '测速中…' : '测试速度';
+  for (const [id,{delay,usage}] of boardStats) {
+    const probe = metrics?.probes?.[id], route = metrics?.routes?.[id];
+    delay.textContent = probe?.error ? '测速失败' : Number.isFinite(probe?.warm_ms) ? `${Math.round(probe.warm_ms)} ms` : '未测速';
+    usage.textContent = !metrics ? '网关未连接' : route?.requests ? `${route.requests} 次请求 · ${route.tokens ?? '—'} 输出 Token` : '暂无用量数据';
+  }
+}
+function boardIcon(host, name) {
+  const icon = {'api.openai.com':'chatgpt','api.anthropic.com':'claude','generativelanguage.googleapis.com':'gemini','dashscope.aliyuncs.com':'qwen'}[host];
+  const mark = el('span','','board-mark');
+  if (icon) {
+    const img = el('img'); img.alt = ''; img.src = `icons/${icon}.png`; mark.append(img);
+  } else mark.textContent = Array.from(name)[0]?.toUpperCase() || '＋';
+  mark.setAttribute('aria-hidden','true');
+  return mark;
+}
+function renderBoard() {
+  boardStats.clear();
+  $('board-count').textContent = `${providers.length} 个接入`;
+  const cards = providers.map(p=>{
+    const state = sessions.get(p.id), wire = state?.wire || (p.openai?'openai':'anthropic');
+    const host = new URL(p[wire]).host;
+    let model = state?.channels.get(wire)?.model;
+    if (!model) try { model = localStorage.getItem(`td:model:${p.id}:${wire}`); } catch {}
+    const card = el('article','',p === selected ? 'board-card current' : 'board-card');
+    const head = el('div','','row'), detail = el('div','','row'), foot = el('div','','row');
+    const open = next => {
+      if (blocked() || !providers.includes(p)) return;
+      selected = p;
+      navigate(next);
+    };
+    const name = action(p.name,()=>open('access'),'board-name'); name.title = `${p.name} · 管理密钥与接入地址`;
+    const edit = action('编辑',()=>editProvider(p),'plain push');
+    head.append(boardIcon(host,p.name),name,edit);
+    const delay = el('small',p.enabled?'未测速':'已停用','push'); delay.title = '服务商连接池延迟';
+    const label = el('code',model || '未选择模型'); label.title = model || '';
+    detail.append(label,delay);
+    const usage = el('small',p.enabled?'暂无用量数据':'不转发请求'); usage.title = '本次网关运行期间的服务商用量';
+    if (p.enabled) boardStats.set(p.id,{delay,usage});
+    const ready = p.enabled && validKey(state?.key || '');
+    const manage = action(!p.enabled?'管理':ready?'选择模型 →':'配置密钥 →',()=>open(ready?'models':'access'),'plain push');
+    foot.append(usage,manage);
+    const address = el('small',host,'board-host'); address.title = host;
+    card.append(head,detail,address,foot);
+    return card;
+  });
+  const add = action('＋ 添加模型',()=>editProvider(),'board-new');
+  add.append(el('small','OpenAI / Anthropic API'));
+  add.disabled = $('board-add').disabled = $('add').disabled;
+  $('board-grid').replaceChildren(...cards,add);
+  $('preset-list').replaceChildren(...presets.slice(1).map((preset,i)=>{
+    const button = action('',()=>{
+      if ($('add').disabled) return;
+      editProvider(); $('preset').value = String(i+1); $('preset').onchange();
+    },'row');
+    button.disabled = add.disabled;
+    const host = new URL(preset.openai || preset.anthropic).host;
+    button.title = `添加 ${preset.name} · ${host}`;
+    button.append(boardIcon(host,preset.name),el('span',preset.name),el('span','＋','push'));
+    return button;
+  }));
+  updateBoardStats();
+}
+$('board-add').onclick = () => editProvider();
+$('model-probe').onclick = () => runProbe(null);
+$('model-usage').onclick = async () => {
+  await refresh();
+  if (page === 'board') toast(metrics?'已刷新网关用量':'网关未连接');
+};
 function renderModels() {
   window.TDStudio?.catalog();
   const c = channel();
@@ -577,21 +778,38 @@ function chatControls() {
   $('stop').disabled = !!pendingChat?.cancelled;
   $('draft').disabled = !!pendingChat || !ready;
   window.TDVoice?.sync();
-  $('draft').placeholder = ready ? '输入消息…' : '配置密钥并选择模型后，即可开始对话';
+  $('draft').placeholder = ready ? '输入消息，或直接说出来…' : '配置密钥并选择模型后，即可开始对话';
   $('clear-chat').disabled = blocked() || !(t.messages.length || t.draft);
   $('choose').disabled = blocked();
   $('chat-note').textContent = pendingChat ? (pendingChat.cancelled ? '正在停止…' : '正在回答…') :
     t.note || (mac ? '⌘ + Enter 发送' : 'Ctrl + Enter 发送');
 }
 function renderChat() {
+  if(!selected){
+    $('welcome').hidden=false;$('hint').textContent='添加第一个服务商，开始你的对话。';
+    $('start').hidden=false;$('start').textContent='＋ 添加服务商';$('start').disabled=$('add').disabled;
+    $('messages').replaceChildren();$('draft').value='';$('draft').disabled=true;
+    $('chat').setAttribute('data-home','true');$('starters').hidden=true;
+    $('recent').replaceChildren();$('choose').textContent='选择模型';$('choose').disabled=true;
+    $('voice').disabled=$('prompt-plugin').disabled=$('send').disabled=true;
+    $('speed-rounds').textContent='0 轮';$('speed-rate').textContent='— tok/s';
+    for(const id of ['speed-first','speed-output','speed-time'])$(id).textContent='—';
+    $('speed-cache').hidden=true;window.refreshSilk?.();return;
+  }
   const c = channel(), t = thread();
   const keyed = validKey(session().key);
   $('choose').textContent = c.model || '选择模型';
   $('choose').title = c.model;
   $('welcome').hidden = !!t.messages.length || !!pendingChat;
+  $('chat').setAttribute('data-home',String(!$('welcome').hidden));
+  $('starters').hidden=$('welcome').hidden||!keyed||!c.model;
+  $('voice').disabled=$('prompt-plugin').disabled=false;
+  $('recent').replaceChildren();
+  if(!$('welcome').hidden)window.TDHistory?.recent?.($('recent'));
+  window.refreshSilk?.();
   $('hint').textContent = !keyed ? `先为 ${selected.name} 配置密钥，再选择模型。` : !c.model ?
-    '从模型中心选择一个模型，或直接输入模型 ID。' : `消息将发送至 ${selected.name} · ${c.model}`;
-  $('start').textContent = keyed ? '前往模型中心 →' : '配置 API Key →';
+    '从接入中心的模型目录选择模型，或直接输入模型 ID。' : `消息将发送至 ${selected.name} · ${c.model}`;
+  $('start').textContent = keyed ? '前往模型目录 →' : '配置 API Key →';
   $('start').hidden = keyed && !!c.model;
   $('start').disabled = blocked();
   $('messages').replaceChildren();
@@ -655,9 +873,13 @@ async function send() {
   }
 }
 $('start').onclick = () => {
+  if(!selected){editProvider();return;}
   if (validKey(session().key)) navigate('models');
   else { navigate('access'); $('key').focus(); }
 };
+for(const [id,text] of Object.entries({code:'请审查下面的代码，给出需要优先修复的问题和验证方法：',proxy:'请帮我诊断以下网络连接问题，区分网关、代理和上游服务：',notes:'请把以下内容整理为重点、待确认事项和下一步行动：'})){
+  $('suggest-'+id).onclick=()=>{if(blocked()||!selected)return;const t=thread();t.draft=text+'\n'+t.draft;$('draft').value=t.draft;chatControls();$('draft').focus();};
+}
 $('draft').oninput = () => { thread().draft = $('draft').value; chatControls(); };
 $('draft').onkeydown = e => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); send(); }
@@ -760,10 +982,14 @@ $('compare-save').onclick=async()=>{
 function renderProxy() {
   proxyRows.clear();
   $('proxy-count').textContent = `${providers.filter(p=>p.enabled).length} / ${providers.length} 已启用`;
-  $('proxy-list').replaceChildren(...providers.map(p=>{
+  const ordered = [selected,...providers.filter(p=>p.id!==selected.id)];
+  $('proxy').scrollTop=0;
+  $('proxy-list').replaceChildren(...ordered.map(p=>{
     const card=el('article','','card'), header=el('div','','row wrap');
+    if(p.id===selected.id)card.className+=' current-provider';
     const manage=action('管理',()=>{if(!blocked()){selected=p;navigate('access');}},'plain');
     header.append(el('h3',p.name),el('span',!p.enabled?'已停用':p.keepalive?'保活 30 秒':'保活关闭','tag'),el('span',`出站 ${proxySummary(p)}`,'tag'),el('code',p.id,'push'),manage);
+    if(p.id===selected.id)header.append(el('small','当前节点'));
     card.append(header);
     if(!p.enabled){card.append(el('small','已停用，不转发新请求。'));return card;}
     for(const wire of wires.filter(w=>p[w])) {
@@ -829,16 +1055,17 @@ async function refresh() {
     checking = false;
     if (page === 'monitor') renderMetrics();
     if (page === 'proxy') updateProxy();
+    if (page === 'board') updateBoardStats();
   }
 }
 async function runProbe(node) {
   if(measuring!==null)return;
-  measuring=node || '*';updateProxy();
+  measuring=node || '*';updateProxy();updateBoardStats();
   $('probe').disabled = true;
   $('probe').textContent = '正在测速…';
   try { await invoke('probe',{node}); await refresh(); }
   catch { toast('测速暂不可用，请稍后再试。'); }
-  finally { measuring=null;updateProxy();$('probe').disabled = false; $('probe').textContent = '服务商测速'; }
+  finally { measuring=null;updateProxy();updateBoardStats();$('probe').disabled = false; $('probe').textContent = '服务商测速'; }
 }
 $('probe').onclick = () => runProbe(null);
 async function autostart(enabled = null) {

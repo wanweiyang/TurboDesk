@@ -228,5 +228,20 @@
       else element.append(inline(el('div','','td-line'),line));
     }
   }
-  window.TDHistory = {render, record, markdown};
+  function recent(root){
+    let state;
+    try{state=load();}catch{return;}
+    if(!state.enabled||!state.items.length)return;
+    const head=el('div','','row');head.append(el('small','最近对话'),action('查看全部 →',()=>navigate('history'),'plain push'));
+    root.append(head);
+    for(const item of state.items.slice(0,2)){
+      const button=action('',()=>{
+        const saved=clean(item);
+        links.set(saved.messages.at(-1),item.id);
+        return window.restoreThread(saved);
+      },'recent-item');
+      button.append(el('span',item.messages[0].content.slice(0,100)),el('small',new Date(item.time).toLocaleDateString()));root.append(button);
+    }
+  }
+  window.TDHistory = {render, record, markdown, recent};
 })();
