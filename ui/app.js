@@ -6,10 +6,6 @@ const $ = id => document.getElementById(id);
 const mac = /Mac/.test(navigator.platform);
 const pages = ['chat','access','models','monitor','options'];
 const wires = ['openai','anthropic'];
-const builtins = [
-  {id:'crs', name:'CRS', host:'crs.0w0ai.com'},
-  {id:'ohmytoken', name:'OhMyToken', host:'api.ohmytoken.com'}
-].map(p => ({...p, openai:true, anthropic:true, enabled:true, keepalive:true, builtin:true}));
 const presets = [
   {name:''},
   {name:'DeepSeek', openai:'https://api.deepseek.com', anthropic:'https://api.deepseek.com/anthropic'},
@@ -18,9 +14,11 @@ const presets = [
   {name:'Gemini', openai:'https://generativelanguage.googleapis.com/v1beta/openai'},
   {name:'OpenRouter', openai:'https://openrouter.ai/api/v1'},
   {name:'通义千问', openai:'https://dashscope.aliyuncs.com/compatible-mode/v1'},
-  {name:'Moonshot', openai:'https://api.moonshot.cn/v1'}
+  {name:'Moonshot', openai:'https://api.moonshot.cn/v1'},
+  {name:'CRS', openai:'https://crs.0w0ai.com/v1', anthropic:'https://crs.0w0ai.com'},
+  {name:'OhMyToken', openai:'https://api.ohmytoken.com/v1', anthropic:'https://api.ohmytoken.com'}
 ];
-let providers = builtins, selected = builtins[0], version, page = 'chat';
+let providers = [], selected, version, page = 'chat';
 let pendingChat, editing, syncing = false, vaultBusy = false, lifetime = 0;
 const sessions = new Map();
 function session(p = selected) {
@@ -85,11 +83,15 @@ function renderRail() {
     if (!p.enabled) btn.append(el('small','已停用','push'));
     else if (sessions.get(p.id)?.key) btn.append(el('small','已填','push'));
     btn.title = `${p.name} · ${p.id}`;
-    btn.setAttribute('aria-pressed', String(p.id === selected.id));
+    btn.setAttribute('aria-pressed', String(p.id === selected?.id));
     btn.disabled = blocked();
     return btn;
   }));
-  $('add').disabled = blocked() || version == null || providers.length >= builtins.length + 32;
+  $('add').disabled = blocked() || version == null || providers.length >= 32;
+  $('first-add').disabled = $('add').disabled;
+  $('lock-all').disabled = blocked();
+  $('retry').disabled = blocked();
+  if (!selected) return;
   $('current').textContent = selected.name;
   $('current').title = selected.id;
   for (const wire of wires) {
@@ -98,32 +100,36 @@ function renderRail() {
     btn.disabled = blocked();
     btn.setAttribute('aria-pressed', String(session().wire === wire));
   }
-  $('lock-all').disabled = blocked();
-  $('retry').disabled = blocked();
 }
 function navigate(next) {
   page = next;
+  const empty = !selected && page !== 'options';
+  $('empty').hidden = !empty;
   // Hidden panels should not retain credentials, deleted conversations or
   // event handlers for a different provider. Restore only the active session.
-  if (page !== 'access') $('key').value = $('pass').value = '';
-  if (page !== 'chat') {
+  if (empty || page !== 'access') $('key').value = $('pass').value = '';
+  if (empty || page !== 'chat') {
     $('draft').value = '';
     $('messages').replaceChildren();
     if (pendingChat) pendingChat.body = null;
   }
-  if (page !== 'models') {
+  if (empty || page !== 'models') {
     $('catalog').replaceChildren();
     $('manual').value = $('search').value = '';
   }
   for (const name of pages) {
-    $(name).hidden = name !== page;
+    $(name).hidden = empty || name !== page;
     $('nav-' + name).setAttribute('aria-current', name === page ? 'page' : 'false');
   }
   $('title').textContent = $('nav-' + page).textContent;
-  $('route').hidden = page === 'monitor' || page === 'options';
-  $('probe').hidden = page !== 'monitor';
-  $('inactive').hidden = selected.enabled || $('route').hidden;
+  $('route').hidden = empty || page === 'monitor' || page === 'options';
+  $('probe').hidden = empty || page !== 'monitor';
+  $('inactive').hidden = $('route').hidden || selected.enabled;
   renderRail();
+  if (!selected) {
+    $('endpoints').replaceChildren(); $('metrics').replaceChildren();
+    return;
+  }
   if (page === 'access') renderAccess();
   if (page === 'models') renderModels();
   if (page === 'chat') renderChat();
@@ -156,25 +162,25 @@ async function settings(change = null) {
   if (blocked()) return;
   syncing = true;
   renderRail();
-  if (page === 'access') renderVault();
+  if (selected && page === 'access') renderVault();
   $('apply').disabled = $('dismiss').disabled = $('delete-provider').disabled = true;
   const generation = lifetime;
   try {
     const data = await invoke('settings', {change: change && {...change, version}});
     if (generation !== lifetime) return;
     if (typeof data.version !== 'string' || !Array.isArray(data.providers)) throw Error();
-    const ids = new Set(builtins.map(p => p.id));
+    const ids = new Set();
     for (const p of data.providers) {
       if (!/^[a-z][a-z0-9-]{0,39}$/.test(p.id) || ids.has(p.id) || !validateBases(p)) throw Error();
       ids.add(p.id);
     }
-    const next = [...builtins, ...data.providers];
+    const next = data.providers;
     for (const prior of providers) {
       const current = next.find(p => p.id === prior.id);
       if (!current?.enabled || prior.openai !== current.openai || prior.anthropic !== current.anthropic) sessions.delete(prior.id);
     }
     const added = next.find(p => !providers.some(old => old.id === p.id));
-    selected = (change?.action === 'add' && added) || next.find(p => p.id === selected.id) || builtins[0];
+    selected = (change?.action === 'add' && added) || next.find(p => p.id === selected?.id) || next.find(p=>p.enabled) || next[0];
     version = data.version;
     providers = next;
     $('issue').hidden = true;
@@ -189,9 +195,7 @@ async function settings(change = null) {
   } catch {
     if (change) $('editor-error').textContent = '保存失败，请核对地址和名称。若配置已变化，请取消并重新读取。';
     else {
-      for (const p of providers) if (!p.builtin) sessions.delete(p.id);
-      if (!selected.builtin) selected = builtins[0];
-      providers = builtins;
+      sessions.clear(); selected = undefined; providers = [];
       version = null;
       $('issue').hidden = false;
     }
@@ -214,7 +218,7 @@ function fillProvider(p) {
   $('editor-error').textContent = '';
 }
 function editProvider(p) {
-  if (blocked() || p?.builtin) return;
+  if (blocked() || version == null) return;
   editing = p;
   $('edit-title').textContent = p ? '编辑服务商' : '添加服务商';
   $('preset-label').hidden = $('openai').readOnly = $('anthropic').readOnly = !!p;
@@ -224,7 +228,7 @@ function editProvider(p) {
   $('editor').showModal();
 }
 $('reload').onclick = $('retry').onclick = () => settings();
-$('add').onclick = () => editProvider();
+$('first-add').onclick = $('add').onclick = () => editProvider();
 $('edit').onclick = () => editProvider(selected);
 $('preset').onchange = () => fillProvider(presets[$('preset').value]);
 $('enabled').onchange = () => { $('keepalive').disabled = !$('enabled').checked; };
@@ -299,9 +303,8 @@ function renderVault() {
 }
 function renderAccess() {
   $('provider-name').textContent = selected.name;
-  $('kind').textContent = selected.builtin ? '内置' : selected.enabled ? '自定义' : '已停用';
-  $('edit').hidden = !!selected.builtin;
-  $('identity').textContent = `${selected.id} · ${selected.host || new URL(selected.openai || selected.anthropic).host} · ${selected.enabled && selected.keepalive?'后台保活':'保活关闭'}`;
+  $('kind').textContent = selected.enabled ? '已启用' : '已停用';
+  $('identity').textContent = `${selected.id} · ${new URL(selected.openai || selected.anthropic).host} · ${selected.enabled && selected.keepalive?'后台保活':'保活关闭'}`;
   $('key').value = session().key;
   $('pass').value = '';
   renderVault();
@@ -318,11 +321,13 @@ function renderAccess() {
     if (selected.openai) {
       list.append(el('small','OpenAI 兼容 · Base URL'));
       copyRow(base+'/v1','复制地址');
+      list.append(el('small',`模型请求转发至 ${selected.openai}/chat/completions`));
     }
     if (selected.anthropic) {
       list.append(el('small','Claude Code · ANTHROPIC_BASE_URL'));
       const url = base+'/anthropic';
       copyRow(url,'复制地址');
+      list.append(el('small',`消息转发至 ${selected.anthropic.replace(/\/v1$/,'')}/v1/messages`));
       copyRow(/Win/.test(navigator.platform) ? `$env:ANTHROPIC_BASE_URL='${url}'; claude` : `ANTHROPIC_BASE_URL=${url} claude`, '复制命令');
     }
   }
@@ -636,7 +641,7 @@ $('lock-all').onclick = async () => {
   }
 };
 window.addEventListener('pagehide',clearMemory);
-window.addEventListener('storage',() => { if (page === 'access') renderVault(); });
+window.addEventListener('storage',() => { if (selected && page === 'access') renderVault(); });
 navigate('chat');
 settings();
 refresh();

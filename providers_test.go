@@ -41,15 +41,18 @@ func TestLiveProviderRegistry(t *testing.T) {
 		got = append(got, r.URL.String())
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
 	})
-	reg := &registry{path: filepath.Join(t.TempDir(), "providers.json"), custom: tr, builtin: tr}
+	reg := &registry{path: filepath.Join(t.TempDir(), "providers.json"), transport: tr}
 	const local = "/sample-1/v1/models"
+	if len(reg.table().probes) != 0 || strings.TrimSpace(localGet(reg, "/providers").Body.String()) != "[]" || localGet(reg, "/crs/v1/models").Code != 404 || localGet(reg, "/ohmytoken/anthropic/v1/models").Code != 404 {
+		t.Fatal("empty config registered upstreams")
+	}
 	if localGet(reg, local).Code != 404 {
 		t.Fatal("unregistered route exposed")
 	}
 	testConfig(t, reg, customConfig)
 	view := localGet(reg, "/providers")
 	var items []publicProvider
-	if err := json.Unmarshal(view.Body.Bytes(), &items); err != nil || len(items) != 3 || items[2].ID != "sample-1" || !items[2].OpenAI || !items[2].Anthropic || strings.Contains(view.Body.String(), "custom.example") {
+	if err := json.Unmarshal(view.Body.Bytes(), &items); err != nil || len(items) != 1 || items[0].ID != "sample-1" || !items[0].OpenAI || !items[0].Anthropic || strings.Contains(view.Body.String(), "custom.example") {
 		t.Fatal("unexpected registry view")
 	}
 	for _, tc := range []struct{ path, url string }{
@@ -76,11 +79,11 @@ func TestLiveProviderRegistry(t *testing.T) {
 		t.Fatal("disabled route still forwarded")
 	}
 	testConfig(t, reg, `[{"id":"crs"}]`)
-	if localGet(reg, "/providers").Header().Get("X-Turbo-Config") != "invalid" || localGet(reg, local).Code != 404 || localGet(reg, "/crs/v1/models").Code != 200 {
+	if localGet(reg, "/providers").Header().Get("X-Turbo-Config") != "invalid" || localGet(reg, local).Code != 404 || localGet(reg, "/crs/v1/models").Code != 404 {
 		t.Fatal("broken config did not fail closed")
 	}
 	testConfig(t, reg, `[]`)
-	if localGet(reg, "/providers").Header().Get("X-Turbo-Config") != "" || len(reg.table().probes) != 2 {
+	if localGet(reg, "/providers").Header().Get("X-Turbo-Config") != "" || len(reg.table().probes) != 0 {
 		t.Fatal("config did not recover")
 	}
 }
@@ -92,7 +95,7 @@ func TestRegistryChangeWhileServing(t *testing.T) {
 		<-release
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("finished"))}, nil
 	})
-	reg := &registry{path: filepath.Join(t.TempDir(), "providers.json"), custom: tr, builtin: tr}
+	reg := &registry{path: filepath.Join(t.TempDir(), "providers.json"), transport: tr}
 	testConfig(t, reg, customConfig)
 	result := make(chan string, 1)
 	go func() { result <- localGet(reg, "/sample-1/v1/models").Body.String() }()

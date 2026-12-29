@@ -72,7 +72,7 @@ func parseProviders(data []byte) ([]provider, error) {
 	if dec.Decode(&items) != nil || items == nil || len(items) > 32 || dec.Decode(new(any)) != io.EOF {
 		return nil, invalidConfig
 	}
-	seen := map[string]bool{"crs": true, "ohmytoken": true, "dashboard": true, "desktop": true, "healthz": true, "providers": true, "metrics": true, "probe": true, "auto": true, "constructor": true, "prototype": true}
+	seen := map[string]bool{"dashboard": true, "desktop": true, "healthz": true, "providers": true, "metrics": true, "probe": true, "auto": true, "constructor": true, "prototype": true}
 	for i := range items {
 		p := &items[i]
 		if !slug.MatchString(p.ID) || seen[p.ID] || strings.TrimSpace(p.Name) == "" || utf8.RuneCountInString(p.Name) > 60 || strings.ContainsAny(p.Name, "\r\n\x00") {
@@ -117,20 +117,21 @@ func checkPublicAddress(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-func customTransport(tr *http.Transport) *http.Transport {
-	t := tr.Clone()
+func providerTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
 	d := net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second, Control: checkPublicAddress}
 	t.DialContext = d.DialContext
 	return t
 }
 
 type registry struct {
-	mu              sync.Mutex
-	path            string
-	builtin, custom http.RoundTripper
-	info            os.FileInfo
-	current         *routingTable
-	invalid         bool
+	mu        sync.Mutex
+	path      string
+	transport http.RoundTripper
+	info      os.FileInfo
+	current   *routingTable
+	invalid   bool
 }
 
 func configFile() (string, error) {
@@ -142,7 +143,7 @@ func configFile() (string, error) {
 }
 
 // Settings are replaced atomically. A request holds its immutable table until
-// the stream ends. On invalid config fail closed for custom providers only.
+// the stream ends. Invalid or missing configuration exposes no upstreams.
 func (r *registry) table() *routingTable {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -168,11 +169,11 @@ func (r *registry) table() *routingTable {
 	}
 	bad := err != nil && !os.IsNotExist(err)
 	if bad && !r.invalid {
-		log.Print("custom providers disabled: check providers.json")
+		log.Print("providers disabled: check providers.json")
 	}
 	r.invalid = bad
 	r.info = info
-	r.current = makeTable(routes, items, r.builtin, r.custom, bad)
+	r.current = makeTable(items, r.transport, bad)
 	return r.current
 }
 

@@ -16,6 +16,14 @@ type mock func(*http.Request) (*http.Response, error)
 
 func (m mock) RoundTrip(r *http.Request) (*http.Response, error) { return m(r) }
 
+func gateway(hosts map[string]string, tr http.RoundTripper) http.Handler {
+	var items []provider
+	for name, host := range hosts {
+		items = append(items, provider{ID: name, Name: name, Enabled: true, OpenAI: "https://" + host + "/v1", Anthropic: "https://" + host})
+	}
+	return makeTable(items, tr, false)
+}
+
 func TestClaudeCodeRoutes(t *testing.T) {
 	const body = `{"stream":true,"messages":[{"role":"user","content":"hi"}]}`
 	const stream = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
@@ -130,7 +138,7 @@ func TestAPIOnly(t *testing.T) {
 			}
 			if path == "/healthz" {
 				var health map[string]any
-				if json.Unmarshal(w.Body.Bytes(), &health) != nil || health["service"] != "ai-turbo-proxy" || health["ok"] != true || health["desktop_version"] != "0.4.0" {
+				if json.Unmarshal(w.Body.Bytes(), &health) != nil || health["service"] != "ai-turbo-proxy" || health["ok"] != true || health["desktop_version"] != "0.4.1" {
 					t.Errorf("unexpected health response: %s", w.Body.String())
 				}
 			}

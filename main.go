@@ -104,30 +104,10 @@ type routingTable struct {
 	probes map[string]probeTarget
 }
 
-func gateway(hosts map[string]string, tr http.RoundTripper) http.Handler {
-	return makeTable(hosts, nil, tr, tr, false)
-}
-
-func makeTable(hosts map[string]string, items []provider, tr, custom http.RoundTripper, invalid bool) *routingTable {
+func makeTable(items []provider, tr http.RoundTripper, invalid bool) *routingTable {
 	mux := http.NewServeMux()
 	targets := map[string]probeTarget{}
 	entries := []publicProvider{}
-	for _, name := range []string{"crs", "ohmytoken"} {
-		host := hosts[name]
-		if host == "" {
-			continue
-		}
-		title := "CRS"
-		if name == "ohmytoken" {
-			title = "OhMyToken"
-		}
-		entries = append(entries, publicProvider{name, title, true, true, true, true})
-		targets[name] = probeTarget{host: host, keepalive: true, transport: tr}
-		base := &url.URL{Scheme: "https", Host: host}
-		for _, prefix := range []string{"/" + name, "/" + name + "/anthropic"} {
-			mux.Handle(prefix+"/", route(name, prefix, base, tr))
-		}
-	}
 	for _, p := range items {
 		entries = append(entries, publicProvider{p.ID, p.Name, p.OpenAI != "", p.Anthropic != "", p.Enabled, p.Keepalive})
 		if !p.Enabled {
@@ -142,8 +122,8 @@ func makeTable(hosts map[string]string, items []provider, tr, custom http.RoundT
 				u.Path += "/v1"
 			}
 			prefix := "/" + p.ID + suffix
-			mux.Handle(prefix+"/", route(p.ID, prefix, u, custom))
-			targets[p.ID] = probeTarget{host: u.Host, keepalive: p.Keepalive, transport: custom, custom: true}
+			mux.Handle(prefix+"/", route(p.ID, prefix, u, tr))
+			targets[p.ID] = probeTarget{host: u.Host, keepalive: p.Keepalive, transport: tr}
 		}
 	}
 	mux.HandleFunc("GET /providers", func(w http.ResponseWriter, r *http.Request) {
@@ -163,7 +143,7 @@ func makeTable(hosts map[string]string, items []provider, tr, custom http.RoundT
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintln(w, `{"service":"ai-turbo-proxy","ok":true,"desktop_version":"0.4.0"}`)
+		fmt.Fprintln(w, `{"service":"ai-turbo-proxy","ok":true,"desktop_version":"0.4.1"}`)
 	})
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -179,8 +159,6 @@ func makeTable(hosts map[string]string, items []provider, tr, custom http.RoundT
 	})
 	return &routingTable{handler, targets}
 }
-
-var routes = map[string]string{"crs": "crs.0w0ai.com", "ohmytoken": "api.ohmytoken.com"}
 
 func main() {
 	var owner io.Reader
@@ -206,8 +184,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer listener.Close()
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = nil
+	tr := providerTransport()
 	tr.ForceAttemptHTTP2 = true
 	tr.MaxIdleConnsPerHost = 16
 	tr.MaxIdleConns = 32
@@ -221,9 +198,7 @@ func main() {
 		go watchOwner(owner, stop)
 	}
 	defer tr.CloseIdleConnections()
-	custom := customTransport(tr)
-	defer custom.CloseIdleConnections()
-	reg := &registry{path: path, builtin: tr, custom: custom}
+	reg := &registry{path: path, transport: tr}
 	go maintain(ctx, reg)
 	if err := serve(ctx, listener, reg); err != nil {
 		log.Fatal(err)

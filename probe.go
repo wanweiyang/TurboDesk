@@ -56,9 +56,9 @@ func head(ctx context.Context, tr http.RoundTripper, host string) probeResult {
 }
 
 type probeTarget struct {
-	host              string
-	keepalive, custom bool
-	transport         http.RoundTripper
+	host      string
+	keepalive bool
+	transport http.RoundTripper
 }
 
 func measure(ctx context.Context, hosts map[string]probeTarget, compare bool) bool {
@@ -78,11 +78,7 @@ func measure(ctx context.Context, hosts map[string]probeTarget, compare bool) bo
 			warm := head(ctx, target.transport, target.host)
 			warm.ColdMS, warm.ColdStatus, warm.ColdChecked = old.ColdMS, old.ColdStatus, old.ColdChecked
 			if compare {
-				cold := http.DefaultTransport.(*http.Transport).Clone()
-				cold.Proxy = nil
-				if target.custom {
-					cold = customTransport(cold)
-				}
+				cold := providerTransport()
 				defer cold.CloseIdleConnections()
 				direct := head(ctx, cold, target.host)
 				warm.ColdMS, warm.ColdStatus, warm.ColdChecked = direct.WarmMS, direct.Status, direct.Checked

@@ -34,6 +34,11 @@
       <button id="probe" class="primary" hidden>服务商测速</button>
     </header>
     <div id="issue" class="alert row" hidden><span>服务商配置读取失败，请检查本地配置。</span><button id="retry">重新读取</button></div>
+    <section id="empty" class="card" hidden>
+      <h2>添加第一个服务商</h2>
+      <p>选择预设或填写上游地址。只有添加并启用后，TurboDesk 才会为它转发请求。</p>
+      <button class="primary" id="first-add">＋ 添加服务商</button>
+    </section>
     <div id="inactive" class="alert row" hidden>该服务商已停用。<button id="enable">前往启用</button></div>
     <section id="chat">
       <div class="row chat-tools"><button id="choose">选择模型</button><small>记录仅保留在本次运行中</small><button class="plain push" id="clear-chat">清空对话</button></div>
@@ -73,7 +78,7 @@
       <article class="card">
         <h3>接入其他客户端</h3>
         <div id="endpoints"></div>
-        <small>外部客户端需自行填写对应服务商的密钥。Claude Code 请先配置 ANTHROPIC_API_KEY 或 ANTHROPIC_AUTH_TOKEN，无需在地址后追加 /v1。</small>
+        <small>本机代理按地址选择服务商，不跨节点重试或转换协议。外部客户端需自行填写该服务商密钥。Claude Code 的地址不加 /v1。</small>
       </article>
     </section>
     <section id="models" class="scroll" hidden>
@@ -103,7 +108,7 @@
         <p>对话和临时密钥仅保留在内存中。加密保存的密钥只在本机可用，按服务商单独管理。</p>
         <div><button id="lock-all">清空所有临时密钥与对话</button></div>
       </article>
-      <small>TurboDesk · v0.4.0</small>
+      <small>TurboDesk · v0.4.1</small>
     </section>
   </main>
   <dialog id="editor" aria-labelledby="edit-title">

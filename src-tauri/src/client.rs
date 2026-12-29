@@ -28,7 +28,7 @@ impl Network {
                 .timeout(Duration::from_secs(2)),
         )
         .await?;
-        if h["service"] != "ai-turbo-proxy" || h["desktop_version"] != "0.4.0" {
+        if h["service"] != "ai-turbo-proxy" || h["desktop_version"] != env!("CARGO_PKG_VERSION") {
             return Err("本地网关版本不匹配，请更新旧版后台服务".into());
         }
         Ok(())

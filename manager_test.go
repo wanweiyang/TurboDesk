@@ -51,7 +51,7 @@ func TestSettingsAndGateway(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
 	})
-	reg := &registry{path: isolatedConfig(t), builtin: tr, custom: tr}
+	reg := &registry{path: isolatedConfig(t), transport: tr}
 	request := func(path, origin string, want int) {
 		t.Helper()
 		r := httptest.NewRequest("POST", path, strings.NewReader("{}"))

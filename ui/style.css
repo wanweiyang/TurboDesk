@@ -66,6 +66,8 @@ header { padding:18px var(--gutter); min-height:75px; border-bottom:1px solid va
 .segmented button { padding:5px 13px; color:var(--sub); border-radius:7px }
 .segmented button[aria-pressed=true] { color:var(--accent); background:var(--paper); box-shadow:0 1px 4px #23305320; font-weight:600 }
 section { flex:1; min-height:0; min-width:0; width:100%; max-width:1260px; margin:0 auto }
+#empty { flex:none; width:min(460px,90%); text-align:center; margin:auto; padding:36px }
+#empty p { color:var(--sub); margin:12px 0 22px }
 .scroll { overflow:auto; padding:24px var(--gutter) 36px }
 .scroll > * + * { margin-top:18px }
 .scroll > small { display:block }

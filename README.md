@@ -1,10 +1,10 @@
-# TurboDesk 0.4 · 多服务商 AI 桌面工作台
+# TurboDesk 0.4.1 · 多服务商 AI 桌面工作台
 
 macOS、Windows、Linux 共用 Tauri 2 桌面宿主和内置界面。应用不打开外部浏览器，不启动前端 HTTP 服务。`127.0.0.1:8787` 仅用于本机 API 客户端与网关诊断，不再提供 `/dashboard`、`/desktop` 或网页设置接口。
 
 ## 使用
 
-1. 启动 TurboDesk。左栏选择 CRS、OhMyToken 或「＋ 添加」自定义服务商。可选 DeepSeek、OpenAI、Anthropic、Gemini、OpenRouter、通义千问、Moonshot 预设。请在输入密钥前核对当前节点和域名。
+1. 新安装默认没有服务商，也不访问任何上游。点「＋ 添加」，可选 CRS、OhMyToken、DeepSeek、OpenAI、Anthropic、Gemini、OpenRouter、通义千问、Moonshot 预设或自定义。预设只填充表单；保存后才注册路由。同一预设可以添加多次，分别保存密钥。请在输入密钥前核对当前节点和域名。
 2. 在「服务商与密钥」填写密钥。默认明文显示，分享屏幕前请隐藏。可选用独立的至少 12 字符口令加密保存；重启后需解锁。密文隔离存储于本应用的 WebView 本地存储中，使用 Web Crypto，不支持时不降级为明文。忘记口令或删除应用数据可能导致密钥无法恢复。
 3. 打开「模型中心」，选协议，查询、搜索或手动输入模型 ID。获取目录不调用推理；目录不代表该模型在特定协议下一定可用。选择模型后，在对话中用 ⌘/Ctrl + Enter 发送。多轮历史按节点、协议和模型分开，仅保存在内存中。发送按上游规则计费；停止生成不代表撤销计费。
 4. 「监控」查看最近有效 SSE 的首文本延迟、用量和估算速度。每 30 秒为开启保活的节点发起匿名 HEAD。手动测速比较连接池与独立冷直连，不能当成模型推理提速。
@@ -17,13 +17,18 @@ macOS、Windows、Linux 共用 Tauri 2 桌面宿主和内置界面。应用不�
 - 如此前安装了独立 Mac LaunchAgent，需要先更新该服务（在源码根目录运行 `./scripts/install-launchd.sh`），或退出旧代理后改用内置网关。旧服务占用 8787 时，新客户端会拒绝不匹配的网关版本。
 - 服务商配置沿用原系统配置目录下的 `TurboDesk/providers.json`。macOS 为 `~/Library/Application Support`，Windows 为 `%APPDATA%`，Linux 为 `$XDG_CONFIG_HOME` 或 `~/.config`。配置不含 API Key。版本冲突时重新读取再编辑。
 
-## 本机 API
+- 0.4.1 不会自动创建旧版的两个固定节点。若要保留旧客户端地址，升级前可在配置中将对应服务商作为普通记录保留，沿用 `crs` 或 `ohmytoken` 的 ID 和原域名。没有记录的旧路径返回 404。界面新建的节点始终分配独立 ID，删除后重建需重新复制地址。
 
-| 节点 | OpenAI Base URL | Claude Code ANTHROPIC_BASE_URL |
+## 本机 API 和反向代理
+
+在「服务商与密钥 → 接入其他客户端」复制地址。`{id}` 是已启用的服务商标识，不是模型 ID。网关按路径查找已保存的 HTTPS 上游，对请求和响应做必要的头部清理，保留模型、请求体、查询参数和流式输出。它不是系统 VPN、全局代理或自动选路器。
+
+| 类型 | 客户端 Base URL | 请求如何转发 |
 | --- | --- | --- |
-| CRS | `http://127.0.0.1:8787/crs/v1` | `http://127.0.0.1:8787/crs/anthropic` |
-| OhMyToken | `http://127.0.0.1:8787/ohmytoken/v1` | `http://127.0.0.1:8787/ohmytoken/anthropic` |
-| 自定义 | `http://127.0.0.1:8787/{id}/v1` | `http://127.0.0.1:8787/{id}/anthropic` |
+| OpenAI | `http://127.0.0.1:8787/{id}/v1` | `/chat/completions` 追加至配置的 OpenAI Base URL |
+| Claude Code | `http://127.0.0.1:8787/{id}/anthropic` | `/v1/messages` 追加至配置的 Anthropic Base URL |
+
+停用和删除会移除新请求的入口和后续保活，已开始的请求仍可完成。服务商列表为空或配置无效时没有默认转发目标。关闭保活只停止定期 HEAD；主动测速仍可检查已启用的节点。
 
 外部客户端必须自行提供对应服务商凭据。Claude Code 自行拼接 `/v1/messages`。同一节点仅启用实际配置的协议，不做跨服务商自动重放或协议转换。自定义最多 32 个，仅支持公网 HTTPS 域名且无端口、凭据、查询串及片段。双协议共用密钥，域名必须一致。更换域名需新建节点；改名不影响本地地址。
 

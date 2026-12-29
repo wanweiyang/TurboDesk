@@ -27,7 +27,7 @@ async function setup(mock = {}, platform = 'Linux') {
   }
   const get = id => { assert.ok(elements.has(id),`Missing element: ${id}`); return elements.get(id); };
   const commands = {
-    settings: () => ({version:'v1',providers:[]}), autostart: ({enabled}) => !!enabled,
+    settings: () => ({version:'v1',providers:['crs','ohmytoken'].map(id=>({id,name:id,openai:`https://${id}.example/v1`,anthropic:`https://${id}.example`,enabled:true,keepalive:true}))}), autostart: ({enabled}) => !!enabled,
     metrics: () => ({routes:{crs:{requests:3}},probes:{crs:{warm_ms:10}}}),
     ...mock
   };
@@ -146,7 +146,9 @@ test('versioned provider edits, validation, presets, copy and operational IPC', 
       return {version:String(version),providers};
     },copy:()=>{},probe:()=>{}
   });
-  click('add'); input('name','Test'); input('openai','https://one.example/v1'); input('anthropic','https://two.example');
+  assert.equal(get('nodes').children.length,0);
+  assert.equal(get('empty').hidden,false);
+  click('first-add'); input('name','Test'); input('openai','https://one.example/v1'); input('anthropic','https://two.example');
   await click('apply'); assert.equal(version,0);
   get('preset').value='1'; get('preset').onchange(); await click('apply');
   assert.equal(get('provider-name').textContent,'DeepSeek');
@@ -156,10 +158,33 @@ test('versioned provider edits, validation, presets, copy and operational IPC', 
   await click('apply'); assert.equal(get('provider-name').textContent,'renamed');
   assert.equal(get('key').disabled,true); assert.equal(providers[0].keepalive,false);
   click('edit'); const deleting = click('delete-provider'); click('yes'); await deleting;
-  assert.equal(get('nodes').children.length,2);
-  click('nav-monitor'); await click('probe');
-  assert.equal(get('metrics').children.length,2);
-  assert.ok(calls.some(c=>c.name==='probe'));
+  assert.equal(get('nodes').children.length,0);
+  click('nav-monitor');
+  assert.equal(get('metrics').children.length,0);
+  assert.equal(get('empty').hidden,false);
+  assert.equal(get('probe').hidden,true);
   click('nav-options'); get('autostart').checked=true; await get('autostart').onchange();
   assert.equal(calls.at(-1).args.enabled,true);
+});
+
+test('optional relay presets can be added repeatedly and removed without returning', async () => {
+  let providers=[],serial=0;
+  const {get,click,calls}=await setup({settings:({change})=>{
+    if(change?.action==='add') providers=[...providers,{...change,id:`api-${++serial}`}];
+    if(change?.action==='delete') providers=providers.filter(p=>p.id!==change.id);
+    return {version:'v',providers};
+  },probe:()=>{}});
+  for(const name of ['CRS','OhMyToken','CRS']) {
+    click('add'); const preset=get('preset');
+    preset.value=preset.children.find(x=>x.textContent===name).value;preset.onchange();
+    await click('apply');assert.equal(get('provider-name').textContent,name);
+    assert.equal(get('empty').hidden,true);
+    assert.equal(get('endpoints').children[1].children[0].textContent,`http://127.0.0.1:8787/api-${serial}/v1`);
+  }
+  click('nav-monitor');await click('probe');assert.ok(calls.some(c=>c.name==='probe'));
+  assert.equal(get('metrics').children.length,3);
+  click('nav-access');
+  for(let i=0;i<3;i++){click('edit');const deleting=click('delete-provider');click('yes');await deleting;}
+  await click('retry');assert.equal(get('nodes').children.length,0);
+  assert.equal(get('empty').hidden,false);
 });
