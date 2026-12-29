@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TurboDesk · 实时监控</title>
+<style>
+body{font:15px/1.6 system-ui;color:#182744;background:#f3f6fb;margin:0 auto;max-width:1020px;padding:clamp(14px,4vw,42px)}
+h1,h2,p{margin:0}h1{font-size:24px}h2{font-size:18px}p,small,dt{color:#52647e}p{margin:8px 0}
+header,.row{display:flex;gap:12px;align-items:center;justify-content:space-between}header{flex-wrap:wrap;margin-bottom:22px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(350px,100%),1fr));gap:16px}
+article,details{background:white;border:1px solid #dae2ee;border-radius:16px;padding:20px;margin-bottom:14px}
+summary{cursor:pointer;color:#174eb5;font-weight:650}summary span{font-weight:400;color:#52647e;margin-left:12px;font-size:13px}
+section{margin-top:16px;border-top:1px solid #e5ebf3;padding-top:16px}
+.row{padding:10px;background:#f2f6fc;border-radius:10px;margin:8px 0}
+code{font:14px/1.55 ui-monospace,monospace;overflow-wrap:anywhere;user-select:all}
+button{border:0;background:#2459bf;color:white;border-radius:7px;padding:8px 13px;cursor:pointer;flex:none}button:hover{background:#163e91}
+dl{display:grid;grid-template-columns:1fr auto;gap:9px;margin-bottom:0}dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}
+#status{color:#147263}a{color:#174eb5}
+input{box-sizing:border-box;min-width:0;width:100%;padding:9px;border:1px solid #ccd6e6;border-radius:7px;font:inherit}
+#catalog,#endpoints{margin-top:12px}.grid>*,.row>code{min-width:0}#catalog section,#endpoints section{margin:0}
+h2,dd{overflow-wrap:anywhere}dd{text-align:right}.node-title{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.node-title code{color:#52647e;font-size:13px}.badge.muted{background:#edf1f7;color:#52647e}
+#status.error{background:#fee9eb;color:#a02e3a}
+.ids{max-height:260px;overflow:auto}.ids button{color:#174eb5;background:white}
+.ids .row{padding:5px 10px}button:disabled{opacity:.55;cursor:not-allowed}
+h1 span{color:#2459bf}header small,.badge{border-radius:20px;background:#e4f5f1;padding:4px 11px;color:#116856}
+article,details{box-shadow:0 5px 18px #1b376805}
+.actions,.vault-head{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.vault-head{justify-content:space-between;margin-top:0}.badge{font-size:12px}
+.vault{padding:14px;background:#f2f6fc;border-radius:12px;margin:12px 0}
+.vault label,.vault small{display:block;font-size:13px}.vault label{margin-bottom:4px}
+.secondary{color:#174eb5;background:#e4ecfd}.secondary:hover{background:#d3e2ff}
+.delete{color:#a02e3a;background:transparent;margin-left:auto}.delete:hover{background:#fee9eb}
+.vault small.error{color:#a02e3a}
+input:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid #2970dc;outline-offset:2px}
+</style>
+<header><h1><span>TurboDesk</span> · 实时监控</h1><small id="status">正在读取指标…</small></header>
+<details id="setup">
+<summary>接入配置 <span>按服务商复制本机 Base URL 和启动命令</span></summary>
+<p>在 TurboDesk 桌面端管理服务商和协议，此页自动同步。切换节点时，请同时更换密钥。代理不做协议转换。</p>
+<p id="openai-help" hidden><strong>OpenAI 兼容客户端：</strong>将下方地址填入 Base URL，在 API Key 栏填写对应服务商的密钥。</p>
+<p id="anthropic-help" hidden><strong>Claude Code：</strong>将地址填入 <code>ANTHROPIC_BASE_URL</code>，不要再加 <code>/v1</code>。也可复制仅本次生效的启动命令。启动前请设置 <code>ANTHROPIC_API_KEY</code> 或 <code>ANTHROPIC_AUTH_TOKEN</code>，二选一。</p>
+<div class="grid" id="endpoints"></div>
+<section><h2>如何确认配置成功？</h2>
+<p>在本机客户端发送一条消息，查看对应节点的请求数是否增加。收到正常回复即表示接入成功。首文本延迟在流式回答结束后更新。</p>
+<small>连接失败时先<a href="/healthz" target="_blank" rel="noopener">检查代理状态</a>。若返回 401，请检查密钥和节点是否匹配。需要填写模型名称时，展开下方的「查询模型 ID」。</small></section>
+</details>
+<details id="models">
+<summary>查询模型 ID <span>按节点查询 · 本地密钥 · 搜索和复制</span></summary>
+<p>API Key 默认<strong>明文显示</strong>，分享屏幕前可点「隐藏密钥」。点「查询模型」只向该节点启用的协议发送密钥，测试目录访问，不发起推理。「清空密钥」只清除页面输入。</p>
+<p>密钥默认不保存。可按节点设置独立口令，加密保存到当前浏览器的本地存储（localStorage），与桌面版 macOS 钥匙串不互通。刷新或离开后须手动解锁。口令不保存、不上传，忘记后无法找回。</p>
+<small>请核对节点 ID，再解锁或查询。不同协议可能返回相同目录，列出不等于该协议一定能调用。</small>
+<div class="grid" id="catalog"></div>
+<template id="provider">
+  <section>
+    <div class="node-title"><h2></h2><code></code></div>
+    <input type="text" placeholder="API Key" aria-label="API Key" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <div class="actions"><button class="query">查询模型</button><button class="toggle secondary">隐藏密钥</button><button class="clear secondary">清空密钥</button></div>
+    <div class="vault">
+      <div class="vault-head"><strong>本地密钥</strong><span class="badge"></span></div>
+      <label>本地解锁口令（至少 12 个字符）
+        <input type="password" placeholder="使用独立口令，不要填 API Key" autocomplete="new-password" autocapitalize="none" spellcheck="false">
+      </label>
+      <div class="actions">
+        <button class="unlock" hidden>解锁</button>
+        <button class="save">加密保存</button>
+        <button class="delete" hidden>删除</button>
+      </div>
+      <small role="status"></small>
+    </div>
+    <input type="search" placeholder="筛选模型 ID" aria-label="筛选模型 ID" hidden>
+  </section>
+</template>
+<template id="protocol">
+  <section>
+    <strong></strong><br><code></code>
+    <p role="status">尚未查询</p><div class="ids"></div>
+  </section>
+</template>
+</details>
+<p id="summary" role="status">正在同步服务商…</p>
+<main class="grid" id="app"></main>
+<small>最近一次有效流式回答的速度根据上游输出用量估算。网络耗时来自 HEAD 探测，不代表模型生成时间。破折号表示暂无数据。</small>
+<script>
+function openSection(){
+  if(['#setup','#models'].includes(location.hash)) document.querySelector(location.hash).open=true;
+}
+openSection();window.addEventListener('hashchange',openSection);
+function enableCopy(button){
+  const label=button.textContent;
+  let reset;
+  button.onclick=async()=>{
+    const code=button.previousElementSibling;
+    try{await navigator.clipboard.writeText(code.textContent);button.textContent='已复制'}
+    catch{const range=document.createRange();range.selectNodeContents(code);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);button.textContent='请手动复制'}
+    clearTimeout(reset);reset=setTimeout(()=>button.textContent=label,2200);
+  };
+}
+function text(tag,value,className=''){
+  const el=document.createElement(tag);
+  el.textContent=value;el.className=className;return el;
+}
+function copyRow(value,label){
+  const row=document.createElement('div'),copy=text('button',label);
+  row.className='row';enableCopy(copy);row.append(text('code',value),copy);return row;
+}
+function heading(provider){
+  const title=document.createElement('div');title.className='node-title';
+  title.append(text('h2',provider.name),text('code',provider.id));return title;
+}
+function protocols(provider){
+  const base=`${location.origin}/${provider.id}`,items=[];
+  if(provider.enabled&&provider.openai) items.push({label:'OpenAI',url:base+'/v1',anthropic:false});
+  if(provider.enabled&&provider.anthropic) items.push({label:'Claude Code · Anthropic',url:base+'/anthropic',anthropic:true});
+  return items;
+}
+function endpointPanel(provider){
+  const panel=document.createElement('section');panel.append(heading(provider));
+  for(const {label,url,anthropic} of protocols(provider)){
+    panel.append(text('strong',label),copyRow(url,'复制地址'));
+    if(anthropic) panel.append(copyRow(`ANTHROPIC_BASE_URL=${url} claude`,'复制命令'));
+  }
+  return panel;
+}
+const localRequest={mode:'same-origin',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
+async function listModels(node,anthropic,key,signal){
+  const path=`/${node}${anthropic?'/anthropic':''}/v1/models`;
+  const headers=anthropic?{'x-api-key':key,'anthropic-version':'2023-06-01'}:{Authorization:`Bearer ${key}`};
+  const ids=new Set(), cursors=new Set();
+  let query='';
+  for(let page=0;page<20;page++){
+    if(signal.aborted) throw signal.reason;
+    const response=await fetch(path+query,{...localRequest,headers,signal});
+    if(!response.ok){
+      const hint={401:'请检查密钥和节点',403:'账户无权读取目录',404:'此入口未提供模型目录',429:'请求过于频繁，请稍后再试'};
+      return {error:`HTTP ${response.status} · ${hint[response.status]||'查询失败'}`};
+    }
+    const body=await response.json();
+    if(!Array.isArray(body?.data)) return {error:'上游未返回标准模型目录'};
+    for(const item of body.data){
+      if(typeof item?.id!=='string'||!item.id.trim()||item.id.includes(key)) return {error:'上游目录缺少有效模型 ID'};
+      ids.add(item.id);
+    }
+    if(!body.has_more) return {ids:[...ids].sort()};
+    const cursor=body.last_id;
+    if(!anthropic||typeof cursor!=='string'||!cursor||cursor.includes(key)||cursors.has(cursor)) break;
+    cursors.add(cursor);
+    query='?after_id='+encodeURIComponent(cursor);
+  }
+  return {ids:[...ids].sort(),partial:true};
+}
+
+// v1 fixes the KDF parameters. The storage name also authenticates the node.
+async function vaultKey(password,salt){
+  const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey(
+    {name:'PBKDF2',hash:'SHA-256',iterations:600000,salt},material,
+    {name:'AES-GCM',length:256},false,['encrypt','decrypt']
+  );
+}
+function vaultParams(name,iv){
+  return {name:'AES-GCM',iv,additionalData:new TextEncoder().encode(name),tagLength:128};
+}
+async function seal(name,password,value){
+  const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+  const key=await vaultKey(password,salt);
+  const ciphertext=await crypto.subtle.encrypt(vaultParams(name,iv),key,new TextEncoder().encode(value));
+  const encode=bytes=>btoa(String.fromCharCode(...bytes));
+  return JSON.stringify({v:1,salt:encode(salt),iv:encode(iv),ciphertext:encode(new Uint8Array(ciphertext))});
+}
+async function unseal(name,password,record){
+  const data=JSON.parse(record);
+  const decode=text=>Uint8Array.from(atob(text),c=>c.charCodeAt(0));
+  const salt=decode(data.salt),iv=decode(data.iv),ciphertext=decode(data.ciphertext);
+  if(data.v!==1||salt.length!==16||iv.length!==12||ciphertext.length<=16) throw Error();
+  const key=await vaultKey(password,salt);
+  const plaintext=await crypto.subtle.decrypt(vaultParams(name,iv),key,ciphertext);
+  return new TextDecoder().decode(plaintext);
+}
+
+function setupVault(panel,node,title,field,query,lifetime){
+  const name=`turbodesk:v1:${node}`;
+  const password=panel.querySelector('input[type=password]'),badge=panel.querySelector('.badge');
+  const save=panel.querySelector('.save'),unlock=panel.querySelector('.unlock'),remove=panel.querySelector('.delete');
+  const status=panel.querySelector('.vault small');
+  const supported=!!(window.isSecureContext&&window.crypto?.subtle&&window.crypto.getRandomValues);
+  let pending,busy=false,revision=0;
+  function render(message='',error=false){
+    const querying=!!pending;
+    let accessible=true,saved=false;
+    try{saved=localStorage.getItem(name)!==null}catch{accessible=false}
+    badge.textContent=!accessible?'存储不可用':saved?'已加密保存':'未保存';
+    unlock.hidden=remove.hidden=!saved;
+    save.textContent=saved?'覆盖保存':'加密保存';
+    save.className=saved?'save secondary':'save';
+    field.disabled=query.disabled=querying||busy;
+    remove.disabled=busy;
+    password.disabled=unlock.disabled=save.disabled=busy||querying||!accessible||!supported;
+    if(!accessible||!supported){
+      message=!accessible?'无法访问浏览器存储，仅可临时查询。':'此环境不支持安全加密，请使用本机地址或 HTTPS。';
+      error=true;
+    }
+    status.className=error?'error':'';
+    status.textContent=message||(saved?'解锁会将保存的密钥填入上方输入框。':'不保存也可以直接查询。');
+  }
+  function clear(){
+    // Ignore an outstanding WebCrypto result even if the page enters the back/forward cache.
+    revision++;busy=false;pending?.abort();pending=null;field.value=password.value='';render();
+  }
+  async function run(saving){
+    if(busy||pending||!supported||lifetime.aborted) return;
+    const secret=field.value.trim(),pass=password.value;
+    if(saving&&!secret){render('请先输入 API Key。',true);field.focus();return}
+    if(!pass||(saving&&([...pass.trim()].length<12||pass.trim()===secret))){
+      render(saving?'请设置至少 12 个字符、不同于 API Key 的口令。':'请输入本地解锁口令。',true);
+      password.focus();return;
+    }
+    const current=++revision;
+    password.value='';
+    try{
+      const record=localStorage.getItem(name);
+      if(saving&&record!==null&&!confirm(`用当前密钥和口令覆盖 ${title} 的本地记录？旧记录无法恢复。`)) return;
+      if(!saving&&record===null){render();return}
+      busy=true;render(saving?'正在加密…':'正在解锁…');
+      const result=saving?await seal(name,pass,secret):await unseal(name,pass,record);
+      if(current!==revision) return;
+      busy=false;
+      if(localStorage.getItem(name)!==record){render('本地记录已更改，请重试。',true);return}
+      if(saving) localStorage.setItem(name,result);
+      else field.value=result;
+      render(saving?'已加密保存。刷新后需手动解锁。':'已解锁。点击「清空密钥」可清除页面输入。');
+    }catch{
+      if(current!==revision) return;
+      busy=false;
+      render(saving?'加密保存失败，请检查浏览器存储权限和空间。':'无法解锁，请检查口令或本地记录是否损坏。',true);
+    }
+  }
+  save.onclick=()=>run(true);
+  unlock.onclick=()=>run(false);
+  remove.onclick=()=>{
+    if(!confirm(`删除 ${title} 的本地加密记录并清空输入？此操作无法撤销。`)) return;
+    try{localStorage.removeItem(name);clear();render('已删除本地密钥。')}
+    catch{render('删除失败，请检查浏览器存储权限。',true)}
+  };
+  panel.querySelector('.clear').onclick=()=>{clear();field.focus()};
+  lifetime.addEventListener('abort',clear,{once:true});
+  window.addEventListener('pagehide',clear,{signal:lifetime});
+  window.addEventListener('pageshow',clear,{signal:lifetime});
+  window.addEventListener('storage',e=>{if(e.key===name||e.key===null) render()},{signal:lifetime});
+  render();
+  return async runQuery=>{
+    if(busy||pending||lifetime.aborted) return;
+    const key=field.value.trim();
+    if(!key){field.focus();return}
+    const request=new AbortController();
+    pending=request;render();
+    const timeout=setTimeout(()=>request.abort(new DOMException('','TimeoutError')),15000);
+    try{await runQuery(key,request.signal)}
+    finally{
+      clearTimeout(timeout);
+      if(pending===request){pending=null;render()}
+    }
+  };
+}
+
+function modelPanel(provider){
+  const {id:node,name:title}=provider,lifetime=new AbortController();
+  const panel=document.querySelector('#provider').content.firstElementChild.cloneNode(true);
+  panel.querySelector('h2').textContent=title;
+  panel.querySelector('code').textContent=node;
+  const field=panel.querySelector('input[type=text]'),button=panel.querySelector('.query'),search=panel.querySelector('input[type=search]');
+  const toggle=panel.querySelector('.toggle');
+  toggle.onclick=()=>{
+    field.type=field.type==='text'?'password':'text';
+    toggle.textContent=field.type==='text'?'隐藏密钥':'显示密钥';
+  };
+  const query=setupVault(panel,node,`${title} (${node})`,field,button,lifetime.signal);
+  const sections=protocols(provider).map(({label,url,anthropic})=>{
+    const section=document.querySelector('#protocol').content.firstElementChild.cloneNode(true);
+    section.querySelector('strong').textContent=label;
+    section.querySelector('code').textContent=url;
+    panel.append(section);
+    const status=section.querySelector('p'),list=section.querySelector('.ids');
+    let result;
+    function render(){
+      list.replaceChildren();
+      if(!result||result.error){status.textContent=result?.error||'查询中…';return}
+      const filter=search.value.trim().toLowerCase();
+      const matches=result.ids.filter(id=>id.toLowerCase().includes(filter));
+      status.textContent=`${matches.length} / ${result.ids.length} 个模型${result.partial?' · 目录未取全':''}`;
+      for(const id of matches) list.append(copyRow(id,'复制 ID'));
+    }
+    search.addEventListener('input',render);
+    return async (key,signal)=>{
+      result=null;render();
+      const cancel=()=>{
+        result={error:signal.reason?.name==='TimeoutError'?'查询超时，请重试':'查询已取消'};
+        render();
+      };
+      signal.addEventListener('abort',cancel,{once:true});
+      let next;
+      try{next=await listModels(node,anthropic,key,signal)}
+      catch{next={error:'请求失败或返回格式异常'}}
+      finally{signal.removeEventListener('abort',cancel)}
+      if(signal.aborted) return;
+      result=next;
+      render();
+    };
+  });
+  button.onclick=()=>query(async (key,signal)=>{
+    search.value='';search.hidden=false;
+    await Promise.all(sections.map(run=>run(key,signal)));
+  });
+  field.onkeydown=e=>{if(e.key==='Enter') button.click()};
+  return {provider,panel,dispose:()=>lifetime.abort()};
+}
+const statusLabel=document.querySelector('#status');
+let providers=[],panels=new Map();
+function validateProviders(data){
+  if(!Array.isArray(data)) throw Error();
+  const ids=new Set();
+  return data.map(({id,name,openai,anthropic,enabled,keepalive})=>{
+    if(typeof id!=='string'||!/^[a-z][a-z0-9-]{0,39}$/.test(id)||ids.has(id)||
+       typeof name!=='string'||!name.trim()||![openai,anthropic,enabled,keepalive].every(v=>typeof v==='boolean')) throw Error();
+    ids.add(id);
+    return {id,name,openai,anthropic,enabled,keepalive};
+  });
+}
+function syncProviders(next){
+  const active=next.filter(p=>protocols(p).length);
+  const empty='暂无可用协议，请在 TurboDesk 桌面端启用服务商及协议。';
+  document.querySelector('#summary').textContent=active.length?`服务商 · ${active.length} / ${next.length} 可用 · 在桌面端管理`:empty;
+  document.querySelector('#openai-help').hidden=!active.some(p=>p.openai);
+  document.querySelector('#anthropic-help').hidden=!active.some(p=>p.anthropic);
+  document.querySelector('#endpoints').replaceChildren(...active.map(endpointPanel));
+  // Never reuse fields by position. Drop listeners, pending requests and plaintext
+  // when an id disappears, is disabled, or changes identity/protocols.
+  const updated=new Map();
+  for(const p of active){
+    const old=panels.get(p.id),prior=old?.provider;
+    const reuse=prior&&prior.name===p.name&&prior.openai===p.openai&&prior.anthropic===p.anthropic;
+    updated.set(p.id,reuse?old:modelPanel(p));
+  }
+  for(const [id,old] of panels) if(updated.get(id)!==old) old.dispose();
+  panels=updated;providers=next;
+  document.querySelector('#catalog').replaceChildren(...Array.from(panels.values(),entry=>entry.panel));
+}
+const format=(value,unit)=>Number.isFinite(value)&&value>0?value.toFixed(1)+' '+unit:'—';
+function renderMetrics({routes,probes}){
+  const cards=providers.map(provider=>{
+    const card=document.createElement('article'),title=heading(provider);
+    const labels=protocols(provider).map(p=>p.anthropic?'Anthropic':'OpenAI');
+    card.append(title);
+    if(!labels.length){
+      title.append(text('span',provider.enabled?'未启用协议':'已停用','badge muted'));
+      return card;
+    }
+    title.append(text('span',provider.keepalive?'自动保活':'保活已关闭',provider.keepalive?'badge':'badge muted'));
+    card.append(text('small',labels.join(' · ')));
+    const m=routes?.[provider.id]||{},p=probes?.[provider.id]||{};
+    const list=document.createElement('dl');
+    for(const [label,value] of [
+      ['请求数',m.requests||0],['首文本延迟',format(m.ttft_ms,'ms')],['输出 Token',m.tokens||'—'],['生成速度',format(m.tokens_per_second,'token/s')],
+      ['连接池延迟',p.error||format(p.warm_ms,'ms')],['冷直连延迟',format(p.cold_ms,'ms')],['传输协议',p.protocol||'—']
+    ]) list.append(text('dt',label),text('dd',value));
+    card.append(list);return card;
+  });
+  document.querySelector('#app').replaceChildren(...cards);
+}
+async function readJSON(path){
+  const response=await fetch(path,{...localRequest,signal:AbortSignal.timeout(5000)});
+  if(!response.ok) throw Error();
+  return response.json();
+}
+async function load(){
+  try{
+    const next=validateProviders(await readJSON('/providers'));
+    if(JSON.stringify(next)!==JSON.stringify(providers)||!next.length){
+      syncProviders(next);
+      renderMetrics({});
+    }
+  }catch{
+    syncProviders([]);renderMetrics({});
+    document.querySelector('#summary').textContent='无法同步服务商，请检查本机代理是否运行且已更新。';
+    statusLabel.className='error';
+    statusLabel.textContent='服务商同步失败，正在重试';
+    setTimeout(load,3000);return;
+  }
+  try{
+    renderMetrics(await readJSON('/metrics'));
+    statusLabel.className='';
+    statusLabel.textContent='更新于 '+new Date().toLocaleTimeString()+' · 每 3 秒刷新';
+  }catch{statusLabel.className='error';statusLabel.textContent='指标更新失败，正在重试'}
+  finally{setTimeout(load,3000)}
+}
+load();
+</script>
+</html>
