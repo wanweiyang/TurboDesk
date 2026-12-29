@@ -203,3 +203,51 @@ test('optional relay presets can be added repeatedly and removed without returni
   await click('retry');assert.equal(get('nodes').children.length,0);
   assert.equal(get('empty').hidden,false);
 });
+
+test('outbound HTTP/SOCKS5 settings keep passwords out of provider metadata and allow replacing or clearing', async () => {
+  let providers=[], version=0;
+  const {get,click,input,calls}=await setup({settings:({change})=>{
+    if(change){
+      assert.equal(change.version,String(version));
+      version++;
+      let {version:ignored,proxyPassword,action,...fields}=change;
+      if(action==='add') providers=[...providers,{...fields,id:'api-local',proxyHasPassword:!!proxyPassword}];
+      if(action==='update') {
+        const old=providers[0];
+        const proxy=fields.proxy ?? old.proxy;
+        const hasPassword=proxy?.mode==='direct' ? false : proxyPassword===undefined ? old.proxyHasPassword : !!proxyPassword;
+        providers=[{...old,...fields,proxy,proxyHasPassword:hasPassword}];
+      }
+    }
+    return {version:String(version),providers};
+  },copy:()=>{}});
+  click('add');
+  input('name','Proxy Node'); input('openai','https://api.example/v1');
+  get('proxy-mode').value='socks5'; get('proxy-mode').onchange();
+  assert.equal(get('proxy-fields').hidden,false);
+  input('proxy-host','127.0.0.1'); input('proxy-port','1080'); input('proxy-user','alice'); input('proxy-pass','proxy-secret');
+  await click('apply');
+  let sent=calls.filter(c=>c.name==='settings').at(-1).args.change;
+  assert.equal(JSON.stringify(sent.proxy),JSON.stringify({mode:'socks5',host:'127.0.0.1',port:1080,username:'alice'}));
+  assert.equal(sent.proxyPassword,'proxy-secret');
+  assert.equal(get('provider-name').textContent,'Proxy Node');
+  assert.match(get('identity').textContent,/出站 SOCKS5 · 127\.0\.0\.1:1080 · alice/);
+  click('nav-proxy');
+  assert.match(get('proxy-list').children[0].children[0].children[2].textContent,/出站 SOCKS5/);
+  click('nav-access'); click('edit');
+  assert.equal(get('proxy-pass').value,'');
+  assert.equal(get('proxy-clear-label').hidden,false);
+  input('name','Proxy Node 2');
+  await click('apply');
+  sent=calls.filter(c=>c.name==='settings').at(-1).args.change;
+  assert.equal(Object.hasOwn(sent,'proxyPassword'),false);
+  assert.equal(providers[0].proxyHasPassword,true);
+  click('edit');
+  get('proxy-mode').value='direct'; get('proxy-mode').onchange();
+  assert.equal(get('proxy-fields').hidden,true);
+  await click('apply');
+  sent=calls.filter(c=>c.name==='settings').at(-1).args.change;
+  assert.equal(JSON.stringify(sent.proxy),JSON.stringify({mode:'direct'}));
+  assert.equal(providers[0].proxyHasPassword,false);
+  assert.equal(get('identity').textContent.includes('出站 直连'),true);
+});

@@ -60,6 +60,7 @@ type probeTarget struct {
 	host      string
 	keepalive bool
 	transport http.RoundTripper
+	fresh     func() http.RoundTripper
 }
 
 // Only an absent query means "all". Invalid selectors must not trigger a
@@ -97,9 +98,17 @@ func measure(ctx context.Context, hosts map[string]probeTarget, compare bool) bo
 			warm := head(ctx, target.transport, target.host)
 			warm.ColdMS, warm.ColdStatus, warm.ColdChecked = old.ColdMS, old.ColdStatus, old.ColdChecked
 			if compare {
-				cold := providerTransport()
-				defer cold.CloseIdleConnections()
-				direct := head(ctx, cold, target.host)
+				cold := target.fresh
+				var coldTransport http.RoundTripper
+				if cold != nil {
+					coldTransport = cold()
+				} else {
+					coldTransport = providerTransport()
+				}
+				if closer, ok := coldTransport.(interface{ CloseIdleConnections() }); ok {
+					defer closer.CloseIdleConnections()
+				}
+				direct := head(ctx, coldTransport, target.host)
 				warm.ColdMS, warm.ColdStatus, warm.ColdChecked = direct.WarmMS, direct.Status, direct.Checked
 			}
 			probes.Lock()

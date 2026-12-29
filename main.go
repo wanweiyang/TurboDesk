@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -101,17 +100,43 @@ func (t observingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 type routingTable struct {
 	http.Handler
-	probes map[string]probeTarget
+	probes  map[string]probeTarget
+	cleanup func()
 }
 
 func makeTable(items []provider, tr http.RoundTripper, invalid bool) *routingTable {
+	return makeTableWith(items, tr, invalid, nil, nil)
+}
+
+func makeTableWith(items []provider, tr http.RoundTripper, invalid bool, secrets map[string]string, builder proxyTransportBuilder) *routingTable {
 	mux := http.NewServeMux()
 	targets := map[string]probeTarget{}
 	entries := []publicProvider{}
+	var closers []func()
 	for _, p := range items {
 		entries = append(entries, publicProvider{p.ID, p.Name, p.OpenAI != "", p.Anthropic != "", p.Enabled, p.Keepalive})
 		if !p.Enabled {
 			continue
+		}
+		pair := providerTransports{
+			warm: tr,
+			fresh: func() http.RoundTripper {
+				return providerTransport()
+			},
+		}
+		if p.Proxy != nil {
+			if builder == nil {
+				builder = defaultProxyTransportBuilder
+			}
+			built, err := builder(p.Proxy, secrets[p.ID])
+			if err != nil || built.warm == nil || built.fresh == nil {
+				log.Printf("%s outbound proxy setup failed", p.ID)
+				continue
+			}
+			pair = built
+			if closer, ok := pair.warm.(interface{ CloseIdleConnections() }); ok {
+				closers = append(closers, closer.CloseIdleConnections)
+			}
 		}
 		for suffix, raw := range map[string]string{"/v1": p.OpenAI, "/anthropic/v1": p.Anthropic} {
 			if raw == "" {
@@ -122,8 +147,8 @@ func makeTable(items []provider, tr http.RoundTripper, invalid bool) *routingTab
 				u.Path += "/v1"
 			}
 			prefix := "/" + p.ID + suffix
-			mux.Handle(prefix+"/", route(p.ID, prefix, u, tr))
-			targets[p.ID] = probeTarget{host: u.Host, keepalive: p.Keepalive, transport: tr}
+			mux.Handle(prefix+"/", route(p.ID, prefix, u, pair.warm))
+			targets[p.ID] = probeTarget{host: u.Host, keepalive: p.Keepalive, transport: pair.warm, fresh: pair.fresh}
 		}
 	}
 	mux.HandleFunc("GET /providers", func(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +173,7 @@ func makeTable(items []provider, tr http.RoundTripper, invalid bool) *routingTab
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintln(w, `{"service":"ai-turbo-proxy","ok":true,"desktop_version":"0.5.0"}`)
+		fmt.Fprintln(w, `{"service":"ai-turbo-proxy","ok":true,"desktop_version":"0.6.0"}`)
 	})
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -162,7 +187,11 @@ func makeTable(items []provider, tr http.RoundTripper, invalid bool) *routingTab
 		}
 		mux.ServeHTTP(w, r)
 	})
-	return &routingTable{handler, targets}
+	return &routingTable{handler, targets, func() {
+		for _, closeIdle := range closers {
+			closeIdle()
+		}
+	}}
 }
 
 func main() {
@@ -190,13 +219,6 @@ func main() {
 	}
 	defer listener.Close()
 	tr := providerTransport()
-	tr.ForceAttemptHTTP2 = true
-	tr.MaxIdleConnsPerHost = 16
-	tr.MaxIdleConns = 32
-	tr.IdleConnTimeout = 90 * time.Second
-	tr.TLSHandshakeTimeout = 10 * time.Second
-	tr.ResponseHeaderTimeout = 5 * time.Minute
-	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, ClientSessionCache: tls.NewLRUClientSessionCache(32)}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if owner != nil {

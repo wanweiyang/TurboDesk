@@ -23,12 +23,14 @@ import (
 // Only the local settings command edits these entries. Route requests never
 // select an arbitrary URL or supply a saved key.
 type provider struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	OpenAI    string `json:"openai"`
-	Anthropic string `json:"anthropic"`
-	Enabled   bool   `json:"enabled"`
-	Keepalive bool   `json:"keepalive"`
+	ID               string        `json:"id"`
+	Name             string        `json:"name"`
+	OpenAI           string        `json:"openai"`
+	Anthropic        string        `json:"anthropic"`
+	Enabled          bool          `json:"enabled"`
+	Keepalive        bool          `json:"keepalive"`
+	Proxy            *proxySetting `json:"proxy,omitempty"`
+	ProxyHasPassword bool          `json:"proxyHasPassword,omitempty"`
 }
 
 type publicProvider struct {
@@ -94,6 +96,12 @@ func parseProviders(data []byte) ([]provider, error) {
 		if host == "" {
 			return nil, invalidConfig
 		}
+		normalizedProxy, err := normalizeProxy(p.Proxy)
+		if err != nil {
+			return nil, invalidConfig
+		}
+		p.Proxy = normalizedProxy
+		p.ProxyHasPassword = false
 	}
 	return items, nil
 }
@@ -122,16 +130,18 @@ func providerTransport() *http.Transport {
 	t.Proxy = nil
 	d := net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second, Control: checkPublicAddress}
 	t.DialContext = d.DialContext
-	return t
+	return tuneTransport(t, nil)
 }
 
 type registry struct {
-	mu        sync.Mutex
-	path      string
-	transport http.RoundTripper
-	info      os.FileInfo
-	current   *routingTable
-	invalid   bool
+	mu           sync.Mutex
+	path         string
+	transport    http.RoundTripper
+	proxyBuilder proxyTransportBuilder
+	info         os.FileInfo
+	secretInfo   os.FileInfo
+	current      *routingTable
+	invalid      bool
 }
 
 func configFile() (string, error) {
@@ -142,38 +152,73 @@ func configFile() (string, error) {
 	return filepath.Join(home, "TurboDesk", "providers.json"), nil
 }
 
+func sameFileInfo(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
 // Settings are replaced atomically. A request holds its immutable table until
 // the stream ends. Invalid or missing configuration exposes no upstreams.
 func (r *registry) table() *routingTable {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	info, err := os.Lstat(r.path)
-	if r.current != nil {
-		if os.IsNotExist(err) && r.info == nil && !r.invalid {
-			return r.current
-		}
-		if err == nil && r.info != nil && os.SameFile(info, r.info) && info.Size() == r.info.Size() && info.ModTime().Equal(r.info.ModTime()) {
-			return r.current
-		}
+	if os.IsNotExist(err) {
+		info, err = nil, nil
+	}
+	secretInfo, secretErr := os.Lstat(proxySecretsFile(r.path))
+	if os.IsNotExist(secretErr) {
+		secretInfo, secretErr = nil, nil
+	}
+	if r.current != nil && sameFileInfo(info, r.info) && sameFileInfo(secretInfo, r.secretInfo) && err == nil && secretErr == nil {
+		return r.current
 	}
 	var items []provider
-	if err == nil {
+	bad := err != nil
+	if err == nil && info != nil {
 		if !info.Mode().IsRegular() || info.Size() > 256*1024 {
-			err = invalidConfig
+			bad = true
 		} else {
 			var data []byte
 			if data, err = os.ReadFile(r.path); err == nil {
 				items, err = parseProviders(data)
 			}
+			if err != nil {
+				bad = true
+			}
 		}
 	}
-	bad := err != nil && !os.IsNotExist(err)
-	if bad && !r.invalid {
-		log.Print("providers disabled: check providers.json")
+	secrets := map[string]string{}
+	if secretErr != nil {
+		bad = true
+	} else if secretInfo != nil {
+		if loaded, loadErr := loadProxySecrets(r.path); loadErr != nil {
+			bad = true
+		} else {
+			secrets = loaded
+		}
+	}
+	changed := !sameFileInfo(info, r.info) || !sameFileInfo(secretInfo, r.secretInfo)
+	if bad && (changed || !r.invalid) {
+		log.Print("providers disabled: check providers.json and proxy-secrets.json")
+	}
+	if bad {
+		items = nil
+	}
+	builder := r.proxyBuilder
+	if builder == nil {
+		builder = defaultProxyTransportBuilder
+	}
+	next := makeTableWith(items, r.transport, bad, secrets, builder)
+	if r.current != nil {
+		r.current.cleanup()
 	}
 	r.invalid = bad
 	r.info = info
-	r.current = makeTable(items, r.transport, bad)
+	r.secretInfo = secretInfo
+	r.current = next
 	return r.current
 }
 

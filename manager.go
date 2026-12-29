@@ -37,14 +37,16 @@ func writePrivate(path string, data []byte) error {
 }
 
 type editProvider struct {
-	Action    string `json:"action"`
-	Version   string `json:"version"`
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	OpenAI    string `json:"openai"`
-	Anthropic string `json:"anthropic"`
-	Enabled   *bool  `json:"enabled"`
-	Keepalive *bool  `json:"keepalive"`
+	Action        string        `json:"action"`
+	Version       string        `json:"version"`
+	ID            string        `json:"id"`
+	Name          string        `json:"name"`
+	OpenAI        string        `json:"openai"`
+	Anthropic     string        `json:"anthropic"`
+	Enabled       *bool         `json:"enabled"`
+	Keepalive     *bool         `json:"keepalive"`
+	Proxy         *proxySetting `json:"proxy,omitempty"`
+	ProxyPassword *string       `json:"proxyPassword,omitempty"`
 }
 
 func normalizedURL(raw string, anthropic bool) string {
@@ -87,6 +89,22 @@ func (op editProvider) apply(items []provider) ([]provider, error) {
 	}
 	if op.Name != "" {
 		item.Name = strings.TrimSpace(op.Name)
+	}
+	if op.Proxy != nil {
+		item.Proxy = op.Proxy
+	}
+	normalizedProxy, err := normalizeProxy(item.Proxy)
+	if err != nil {
+		return nil, invalidConfig
+	}
+	item.Proxy = normalizedProxy
+	if op.ProxyPassword != nil {
+		if !validProxyPassword(*op.ProxyPassword) {
+			return nil, invalidConfig
+		}
+		if *op.ProxyPassword != "" && (item.Proxy == nil || item.Proxy.Username == "") {
+			return nil, invalidConfig
+		}
 	}
 	if op.Enabled != nil {
 		item.Enabled = *op.Enabled
@@ -144,22 +162,86 @@ func manage(in io.Reader) (*snapshot, error) {
 	if err != nil || parseErr != nil {
 		return nil, errors.New("服务商配置不可读取，请检查 providers.json")
 	}
+	secrets, secretErr := loadProxySecrets(path)
+	if secretErr != nil {
+		return nil, errors.New("代理凭据不可读取，请检查 proxy-secrets.json")
+	}
 	if op != nil {
 		if op.Version != versionOf(data) {
 			return nil, errors.New("配置已变化，请刷新后重试")
 		}
-		if items, err = op.apply(items); err == nil {
-			data, err = json.MarshalIndent(items, "", "  ")
-			if err == nil {
-				items, err = parseProviders(data)
+		oldData := append([]byte(nil), data...)
+		nextItems, applyErr := op.apply(items)
+		if applyErr != nil {
+			return nil, errors.New("请检查名称、HTTPS 地址和代理设置。只允许同一公网域名，不含端口、凭据、参数或片段，最多 32 个节点。")
+		}
+		nextSecrets := make(map[string]string, len(secrets))
+		for id, password := range secrets {
+			nextSecrets[id] = password
+		}
+		changedID := op.ID
+		if op.Action == "add" {
+			changedID = nextItems[len(nextItems)-1].ID
+		}
+		secretsChanged := false
+		if op.Action == "delete" {
+			if _, exists := nextSecrets[op.ID]; exists {
+				delete(nextSecrets, op.ID)
+				secretsChanged = true
+			}
+		} else {
+			var changedItem *provider
+			for i := range nextItems {
+				if nextItems[i].ID == changedID {
+					changedItem = &nextItems[i]
+					break
+				}
+			}
+			if changedItem != nil {
+				if changedItem.Proxy == nil {
+					if _, exists := nextSecrets[changedID]; exists {
+						delete(nextSecrets, changedID)
+						secretsChanged = true
+					}
+				} else if op.ProxyPassword != nil {
+					if *op.ProxyPassword == "" {
+						if _, exists := nextSecrets[changedID]; exists {
+							delete(nextSecrets, changedID)
+							secretsChanged = true
+						}
+					} else if nextSecrets[changedID] != *op.ProxyPassword {
+						nextSecrets[changedID] = *op.ProxyPassword
+						secretsChanged = true
+					}
+				}
 			}
 		}
-		if err != nil {
-			return nil, errors.New("请检查名称和 HTTPS 地址。只允许同一公网域名，不含端口、凭据、参数或片段，最多 32 个节点。")
-		}
-		if err = writePrivate(path, data); err != nil {
+		encoded, marshalErr := json.MarshalIndent(nextItems, "", "  ")
+		if marshalErr != nil {
 			return nil, errors.New("配置写入失败")
 		}
+		validated, validateErr := parseProviders(encoded)
+		if validateErr != nil {
+			return nil, errors.New("请检查名称、HTTPS 地址和代理设置。只允许同一公网域名，不含端口、凭据、参数或片段，最多 32 个节点。")
+		}
+		nextData := append([]byte(nil), encoded...)
+		if err := writePrivate(path, nextData); err != nil {
+			return nil, errors.New("配置写入失败")
+		}
+		if secretsChanged {
+			if err := writeProxySecrets(path, nextSecrets); err != nil {
+				_ = writePrivate(path, oldData)
+				return nil, errors.New("代理凭据写入失败")
+			}
+			secrets = nextSecrets
+		}
+		items = validated
+		data = nextData
 	}
-	return &snapshot{Version: versionOf(data), Providers: items}, nil
+	out := make([]provider, len(items))
+	copy(out, items)
+	for i := range out {
+		out[i].ProxyHasPassword = out[i].Proxy != nil && secrets[out[i].ID] != ""
+	}
+	return &snapshot{Version: versionOf(data), Providers: out}, nil
 }

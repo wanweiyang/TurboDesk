@@ -159,6 +159,47 @@ function validateBases({openai,anthropic}) {
   }
   return hosts.size === 1;
 }
+function proxySummary(p) {
+  const proxy = p?.proxy;
+  if (!proxy || !proxy.mode || proxy.mode === 'direct') return '直连';
+  return `${proxy.mode.toUpperCase()} · ${proxy.host}:${proxy.port}${proxy.username ? ' · ' + proxy.username : ''}`;
+}
+function validProxyHost(host) {
+  if (!host || host.length > 253 || /\s/.test(host)) return false;
+  if (host.includes('://') || /[/@?#]/.test(host)) return false;
+  return /^[a-zA-Z0-9._:\-\[\]]+$/.test(host);
+}
+function updateProxyFields() {
+  const mode = $('proxy-mode').value || 'direct';
+  const active = mode !== 'direct';
+  $('proxy-fields').hidden = !active;
+  if (active) {
+    $('proxy-note').textContent = mode === 'socks5'
+      ? 'SOCKS5 仅支持 TCP CONNECT；域名会交给代理端解析。用户名非空时启用用户名/密码认证。'
+      : 'HTTP 代理通过 CONNECT 隧道连接上游；用户名非空时使用 Basic 认证。';
+  } else {
+    $('proxy-clear').checked = false;
+    $('proxy-clear-label').hidden = true;
+  }
+}
+function readProxyForm() {
+  const mode = $('proxy-mode').value || 'direct';
+  if (mode === 'direct') return { setting: { mode: 'direct' } };
+  if (mode !== 'http' && mode !== 'socks5') return { error: '请选择直连、HTTP 或 SOCKS5 出站代理。' };
+  const host = $('proxy-host').value.trim();
+  const port = Number($('proxy-port').value);
+  const username = $('proxy-user').value;
+  const password = $('proxy-pass').value;
+  if (!validProxyHost(host)) return { error: '请输入有效的代理地址（IP 或域名，不要包含协议、路径或查询参数）。' };
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { error: '代理端口必须在 1–65535 之间。' };
+  if ([...username].length > 255 || [...password].length > 255) return { error: '代理用户名和密码不能超过 255 个字符。' };
+  if (/[\r\n\0]/.test(username) || /[\r\n\0]/.test(password)) return { error: '代理用户名或密码包含不支持的字符。' };
+  if (password && !username) return { error: '填写代理密码时也需要填写用户名。' };
+  let proxyPassword;
+  if (password !== '') proxyPassword = password;
+  else if ($('proxy-clear').checked) proxyPassword = '';
+  return { setting: { mode, host, port, username }, password: proxyPassword };
+}
 async function settings(change = null) {
   if (blocked()) return;
   syncing = true;
@@ -178,7 +219,8 @@ async function settings(change = null) {
     const next = data.providers;
     for (const prior of providers) {
       const current = next.find(p => p.id === prior.id);
-      if (!current?.enabled || prior.openai !== current.openai || prior.anthropic !== current.anthropic) sessions.delete(prior.id);
+      if (!current?.enabled || prior.openai !== current.openai || prior.anthropic !== current.anthropic ||
+          JSON.stringify(prior.proxy || null) !== JSON.stringify(current.proxy || null)) sessions.delete(prior.id);
     }
     const added = next.find(p => !providers.some(old => old.id === p.id));
     selected = (change?.action === 'add' && added) || next.find(p => p.id === selected?.id) || next.find(p=>p.enabled) || next[0];
@@ -194,7 +236,7 @@ async function settings(change = null) {
       } else toast('服务商配置已保存');
     }
   } catch {
-    if (change) $('editor-error').textContent = '保存失败，请核对地址和名称。若配置已变化，请取消并重新读取。';
+    if (change) $('editor-error').textContent = '保存失败，请核对地址、代理设置和名称。若配置已变化，请取消并重新读取。';
     else {
       sessions.clear(); selected = undefined; providers = [];
       version = null;
@@ -216,6 +258,16 @@ function fillProvider(p) {
   $('enabled').checked = p.enabled ?? true;
   $('keepalive').checked = p.keepalive ?? true;
   $('keepalive').disabled = !$('enabled').checked;
+  const proxy = p.proxy || {mode: 'direct'};
+  $('proxy-mode').value = proxy.mode || 'direct';
+  $('proxy-host').value = proxy.host || '';
+  $('proxy-port').value = proxy.port ? String(proxy.port) : '';
+  $('proxy-user').value = proxy.username || '';
+  $('proxy-pass').value = '';
+  $('proxy-clear').checked = false;
+  $('proxy-clear-label').hidden = !(p.proxyHasPassword && proxy.mode !== 'direct');
+  $('proxy-pass').placeholder = p.proxyHasPassword ? '已保存密码；留空保留，输入新值可替换' : '无密码可留空';
+  updateProxyFields();
   $('editor-error').textContent = '';
 }
 function editProvider(p) {
@@ -233,17 +285,29 @@ $('first-add').onclick = $('add').onclick = () => editProvider();
 $('edit').onclick = () => editProvider(selected);
 $('preset').onchange = () => fillProvider(presets[$('preset').value]);
 $('enabled').onchange = () => { $('keepalive').disabled = !$('enabled').checked; };
+$('proxy-mode').onchange = () => {
+  if ($('proxy-mode').value === 'direct') $('proxy-clear').checked = false;
+  $('proxy-clear-label').hidden = $('proxy-mode').value === 'direct' || !editing?.proxyHasPassword;
+  updateProxyFields();
+};
+$('proxy-pass').oninput = () => { if ($('proxy-pass').value) $('proxy-clear').checked = false; };
 $('dismiss').onclick = () => $('editor').close();
 $('editor').oncancel = e => { if (syncing) e.preventDefault(); };
 $('apply').onclick = () => {
-  const meta = {name:$('name').value.trim(),enabled:$('enabled').checked,keepalive:$('keepalive').checked};
+  const proxyForm = readProxyForm();
+  if (proxyForm.error) { $('editor-error').textContent = proxyForm.error; return; }
+  const meta = {name:$('name').value.trim(),enabled:$('enabled').checked,keepalive:$('keepalive').checked,proxy:proxyForm.setting};
   if (!meta.name) { $('editor-error').textContent = '请输入服务商名称。'; return; }
-  if (editing) return settings({action:'update', id:editing.id, ...meta});
+  if (editing) {
+    if (proxyForm.password !== undefined) meta.proxyPassword = proxyForm.password;
+    return settings({action:'update', id:editing.id, ...meta});
+  }
   const bases = {openai:$('openai').value.trim(),anthropic:$('anthropic').value.trim()};
   if (!validateBases(bases)) {
     $('editor-error').textContent = '请使用同一公网域名的 HTTPS 地址，不含端口、凭据、参数或片段。';
     return;
   }
+  if (proxyForm.password !== undefined) meta.proxyPassword = proxyForm.password;
   return settings({action:'add', ...meta, ...bases});
 };
 $('delete-provider').onclick = async () => {
@@ -305,7 +369,7 @@ function renderVault() {
 function renderAccess() {
   $('provider-name').textContent = selected.name;
   $('kind').textContent = selected.enabled ? '已启用' : '已停用';
-  $('identity').textContent = `${selected.id} · ${new URL(selected.openai || selected.anthropic).host} · ${selected.enabled && selected.keepalive?'后台保活':'保活关闭'}`;
+  $('identity').textContent = `${selected.id} · ${new URL(selected.openai || selected.anthropic).host} · ${selected.enabled && selected.keepalive?'后台保活':'保活关闭'} · 出站 ${proxySummary(selected)}`;
   $('key').value = session().key;
   $('pass').value = '';
   renderVault();
@@ -572,7 +636,7 @@ function renderProxy() {
   $('proxy-list').replaceChildren(...providers.map(p=>{
     const card=el('article','','card'), header=el('div','','row wrap');
     const manage=action('管理',()=>{if(!blocked()){selected=p;navigate('access');}},'plain');
-    header.append(el('h3',p.name),el('span',!p.enabled?'已停用':p.keepalive?'保活 30 秒':'保活关闭','tag'),el('code',p.id,'push'),manage);
+    header.append(el('h3',p.name),el('span',!p.enabled?'已停用':p.keepalive?'保活 30 秒':'保活关闭','tag'),el('span',`出站 ${proxySummary(p)}`,'tag'),el('code',p.id,'push'),manage);
     card.append(header);
     if(!p.enabled){card.append(el('small','已停用，不转发新请求。'));return card;}
     for(const wire of wires.filter(w=>p[w])) {
@@ -598,7 +662,8 @@ function updateProxy(){
     const p=metrics?.probes?.[id];
     if(!p){result.textContent=metrics?'还没有探测记录':'网关未连接';continue;}
     const pool=p.error||`连接池 ${ms(p.warm_ms)} · ${p.reused?'复用':'新建'} · ${p.protocol} · HTTP ${p.status}`;
-    const cold=p.cold_checked&&!p.cold_checked.startsWith('0001')?` · 冷直连 ${p.cold_status?ms(p.cold_ms):'失败'} (${time(p.cold_checked)})`:'';
+    const provider=providers.find(x=>x.id===id),coldLabel=provider?.proxy&&provider.proxy.mode!=='direct'?'冷连接':'冷直连';
+    const cold=p.cold_checked&&!p.cold_checked.startsWith('0001')?` · ${coldLabel} ${p.cold_status?ms(p.cold_ms):'失败'} (${time(p.cold_checked)})`:'';
     result.textContent=`${p.checked?time(p.checked)+' · ':''}${pool}${cold}`;
   }
 }
