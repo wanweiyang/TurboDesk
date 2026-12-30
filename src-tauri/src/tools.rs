@@ -1019,7 +1019,7 @@ mod tests {
                 ("previewRestore", "restore", ""),
             ] {
                 let p = run(preview, model, None).unwrap();
-                assert_eq!(p["path"], json!(path));
+                assert_eq!(Path::new(p["path"].as_str().unwrap()), path.as_path());
                 run(action, model, p["confirmation"].as_str()).unwrap();
                 let text = fs::read_to_string(&path).unwrap();
                 assert!(
