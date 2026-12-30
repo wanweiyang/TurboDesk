@@ -1,4 +1,36 @@
-# TurboDesk 1.5.2 · 多服务商 AI 桌面工作台
+<p align="center"><img src="website/assets/companion.svg" width="180" alt="TurboDesk 机器人"></p>
+
+<h1 align="center">TurboDesk</h1>
+<p align="center"><strong>你的 AI 工具，一个工作台。</strong></p>
+<p align="center">集中管理多个模型，连接常用的编程工具。从日常对话到终端开发，在桌面上切换自如。</p>
+<p align="center"><a href="#产品预览">产品预览</a> · <a href="#快速开始">快速开始</a> · <a href="#桌面导航">功能说明</a> · <a href="#架构和构建">从源码构建</a></p>
+
+![TurboDesk 应用桌面：选择工具和模型，确认后启动](website/assets/apps.png)
+
+## 你可以用它做什么？
+
+- **统一接入模型**：把 OpenAI 兼容和 Anthropic 服务放在一起，查询模型、收藏常用线路，或直接在工作台对话。
+- **连接编程工具**：为 Claude Code、Codex CLI、Grok Build CLI 等工具选择模型。写入前可预览，首次应用时备份受管字段。
+- **比较线路**：对比直连、HTTP 和 SOCKS5 的连接耗时。开启限流切换后，若上游在输出前返回 429，网关会尝试下一个协议匹配的候选。
+- **查看用量**：按服务商、模型和日期筛选请求，查看输入、输出和缓存用量，导出 CSV。
+
+## 产品预览
+
+以下界面使用示例数据，点击图片可查看大图。
+
+| 模型接入 | 对话工作台 | 用量统计 |
+| :---: | :---: | :---: |
+| [![模型接入](website/assets/models.png)](website/assets/models.png) | [![对话工作台](website/assets/chat.png)](website/assets/chat.png) | [![用量统计](website/assets/usage.png)](website/assets/usage.png) |
+
+## 快速开始
+
+1. **添加服务商**：在「接入中心」选择预设或自定义接入，核对服务商域名后填写自己的 API Key。
+2. **选择模型**：点击「刷新模型 ID」，选择账号可用的模型。服务商未提供目录时，可以手动填写完整 ID。
+3. **开始使用**：在工作台发一条消息，或在「应用管理」选择已安装的工具，核对配置后点击「应用并启动」。
+
+> **隐私与费用**：模型请求由所选服务商处理并按其规则计费。API Key 默认以明文保存在本机配置文件中，可关闭自动保存。请勿将密钥文件提交到仓库或分享给他人。
+
+## TurboDesk 1.5.2 · 桌面版说明
 
 macOS、Windows、Linux 共用 Tauri 2 桌面宿主和内置界面。应用不打开外部浏览器，不启动前端 HTTP 服务。`127.0.0.1:8787` 仅用于本机 API 客户端与网关诊断，不再提供 `/dashboard`、`/desktop` 或网页设置接口。
 
