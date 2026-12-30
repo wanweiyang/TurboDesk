@@ -67,6 +67,17 @@ test('real detector IDs, installed filter, search, pin and failure state are ind
   assert.ok(next.tiles()[0].find('Codex CLI'));
 });
 
+test('search removes stale launch targets and selects a matching tool',async()=>{
+  const {find,actions,tile}=await setup({confirm:true});
+  tile('Claude Code').click();
+  const old=find('应用并启动'),search=find('搜索应用');
+  search.value='not-a-tool';search.oninput();
+  assert.equal(find('应用并启动'),undefined);
+  await old.click();assert.equal(actions().length,0);
+  search.value='codex';search.oninput();
+  assert.ok(find('Codex CLI 模型 ID'));
+});
+
 test('no writes without confirmation; only installed tools can be launched', async () => {
   const {find, click, actions, prompts} = await setup({installed:[]});
   assert.equal(find('应用并启动').disabled, true);

@@ -49,9 +49,6 @@ nav button { padding-block:7px }
 #studio textarea {min-height:105px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--bg);resize:vertical}
 #studio .card small,#router .card code {white-space:pre-wrap}
 #studio .row input {min-width:170px}
-.unified-row {padding:9px 0; border-bottom:1px solid var(--line); font-size:13px}
-.unified-row code {flex:1; min-width:110px}
-.unified-list {max-height:245px;overflow:auto}
 aside button { display:flex; align-items:center; gap:12px; color:#c9d2ec; padding:10px 13px; font-size:14px }
 nav svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round; stroke-linecap:round }
 .side-label { justify-content:space-between; margin:20px 4px 6px; border-top:1px solid #ffffff20; padding:12px 0 0 9px; color:#9ca9ce; font-size:12px }
@@ -96,8 +93,6 @@ section { flex:1; min-height:0; min-width:0; width:100%; max-width:1260px; margi
 #endpoints .row { background:var(--bg); border-radius:10px; padding:6px 9px 6px 12px; justify-content:space-between }
 #endpoints code { min-width:0 }
 .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,252px),1fr)); gap:14px }
-#catalog .card { padding:15px; gap:16px; align-content:space-between }
-#catalog code { font-weight:600; white-space:pre-wrap; max-height:7em; overflow:auto }
 #catalog .selected { border-color:var(--accent) }
 #metrics dl { display:grid; grid-template-columns:auto 1fr; gap:9px; font-variant-numeric:tabular-nums; font-size:13px }
 dt { color:var(--sub) } dd { text-align:right; font-weight:600 }

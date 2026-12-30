@@ -8,6 +8,9 @@ build/
 *.log
 .env*
 providers.json
+api-keys.json
+proxy-secrets.json
+usage.json
 .desktop-control
 .turbodesk-*
 *.key

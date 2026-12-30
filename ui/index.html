@@ -48,8 +48,6 @@
     </header>
     <div class="center-tabs" id="tabs-connect" role="tablist" aria-label="接入中心" hidden>
       <button role="tab" id="nav-board" aria-controls="board">模型管理</button>
-      <button role="tab" id="nav-access" aria-controls="access">服务商与密钥</button>
-      <button role="tab" id="nav-models" aria-controls="models">模型目录</button>
       <button role="tab" id="nav-proxy" aria-controls="proxy">代理与线路</button>
     </div>
     <div class="center-tabs" id="tabs-data" role="tablist" aria-label="数据中心" hidden>
@@ -98,47 +96,15 @@
         <small class="push">含对话历史，可能计费</small>
       </footer>
     </section>
-    <section id="access" role="tabpanel" aria-labelledby="nav-access" class="scroll" hidden>
-      <div class="row wrap"><h2 id="provider-name"></h2><span class="tag" id="kind"></span><button class="push" id="edit">编辑服务商</button><button id="reload" class="plain">重新读取</button></div>
-      <small id="identity"></small>
-      <article class="card">
-        <div class="row"><h3>API Key</h3><span id="saved" class="tag"></span><button id="legacy" class="plain push" hidden>从旧版钥匙串导入</button></div>
-        <div class="row"><input type="password" id="key" class="mono" aria-label="API Key" placeholder="粘贴当前服务商的密钥" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="8192"><button id="mask">显示</button><button id="forget" class="plain">清空输入</button></div>
-        <div class="row wrap"><label class="row"><input type="checkbox" id="disk-auto" checked>自动保存到本机</label><button id="disk-save" class="push">保存密钥</button><button id="disk-remove" class="danger" hidden>删除本机密钥</button></div>
-        <small>本机配置文件 api-keys.json 明文存储，重启自动读取。清空输入只清除本次使用的密钥。更换或清空会清除该服务商的临时对话和模型目录。</small>
-        <div class="row wrap"><button class="primary" id="discover">查询模型 →</button><button id="to-models">手动指定模型</button><button id="to-proxy" class="plain push">查看代理与线路 →</button></div>
-        <div class="divider"></div>
-        <label for="pass">独立口令加密备份（可选）</label>
-        <div class="row wrap"><input id="pass" type="password" placeholder="至少 12 个字符，不能与 API Key 相同" autocomplete="new-password" spellcheck="false"><button id="unlock" hidden>解锁</button><button id="save-key">加密保存</button><button class="danger" id="delete-key" hidden>删除记录</button></div>
-        <small id="vault-note" role="status">口令不上传、不保存，忘记后无法找回。重启应用后需手动解锁。</small>
-      </article>
-      <article class="card">
-        <h3>接入其他客户端</h3>
-        <div id="endpoints"></div>
-        <small>本机代理按地址选择服务商，不跨节点重试或转换协议。外部客户端需自行填写该服务商密钥。Claude Code 的地址不加 /v1。</small>
-      </article>
-    </section>
     <section id="board" role="tabpanel" aria-labelledby="nav-board" class="scroll" hidden>
       <div class="board-main">
-        <div class="row wrap board-head"><h2>模型管理</h2><small id="board-count"></small>
+        <div class="row wrap board-head"><small id="board-count"></small>
           <button class="push" id="model-probe" title="仅发送匿名 HEAD 请求">测试速度</button>
           <button id="model-usage">刷新用量</button>
         </div>
         <div id="board-grid"></div>
       </div>
       <div class="board-presets"><h3>模型供应商</h3><button id="board-add" class="primary">＋ 自定义接入</button><div id="preset-list"></div></div>
-    </section>
-    <section id="models" role="tabpanel" aria-labelledby="nav-models" class="scroll" hidden>
-      <article id="unified" class="card"></article>
-      <div class="row"><input type="search" id="search" aria-label="筛选模型" placeholder="搜索模型 ID" autocomplete="off" spellcheck="false"><button class="primary" id="query">查询模型</button></div>
-      <article class="card">
-        <label for="manual">指定模型 ID</label>
-        <div class="row"><input id="manual" placeholder="粘贴模型 ID，或从下方目录选择" autocomplete="off" spellcheck="false" maxlength="512"><button id="use">进入对话 →</button></div>
-        <small>只查询当前服务商和协议，不调用模型。目录中的模型可能需要额外权限。</small>
-      </article>
-      <div class="row"><h3>可用模型</h3><small id="catalog-note" role="status"></small></div>
-      <div id="catalog" class="grid"></div>
-      <button id="more" hidden>显示更多</button>
     </section>
     <section id="proxy" role="tabpanel" aria-labelledby="nav-proxy" class="scroll" hidden>
       <div class="row wrap"><h2>本机反向代理</h2><span id="proxy-count" class="tag"></span><code class="push">127.0.0.1:8787</code></div>
@@ -163,12 +129,47 @@
         <div class="row wrap"><span>关闭窗口会收至托盘。退出将停止内置网关，独立常驻服务不受影响。</span><button class="danger push" id="quit">退出 TurboDesk</button></div>
       </article>
       <article class="card"><h3>隐私与存储</h3>
-        <p>清空临时数据会停用统一路由，不删除本机密钥文件。重启会恢复已保存的密钥，永久删除请前往「服务商与密钥」。</p>
+        <p>清空临时数据会停用统一路由，不删除本机密钥文件。重启会恢复已保存的密钥，永久删除请点击模型卡片上的服务商名称。</p>
         <div><button id="lock-all">清空所有临时密钥与对话</button></div>
       </article>
       <small>TurboDesk · v1.5.2</small>
     </section>
   </main>
+  <dialog id="connection" aria-labelledby="connection-title">
+    <div class="row wrap"><h2 id="connection-title"></h2><button id="connection-close" class="push">完成</button></div>
+    <div class="row wrap"><div class="segmented" id="connection-wires" aria-label="请求协议"></div><button id="connection-switch" class="plain push"></button></div>
+    <div id="credentials" hidden>
+      <div class="row wrap"><h2 id="provider-name"></h2><span class="tag" id="kind"></span><button class="push" id="edit">编辑服务商</button><button id="reload" class="plain">重新读取</button></div>
+      <small id="identity"></small>
+      <article class="card">
+        <div class="row"><h3>API Key</h3><span id="saved" class="tag"></span><button id="legacy" class="plain push" hidden>从旧版钥匙串导入</button></div>
+        <div class="row"><input type="password" id="key" class="mono" aria-label="API Key" placeholder="粘贴当前服务商的密钥" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="8192"><button id="mask">显示</button><button id="forget" class="plain">清空输入</button></div>
+        <div class="row wrap"><label class="row"><input type="checkbox" id="disk-auto" checked>自动保存到本机</label><button id="disk-save" class="push">保存密钥</button><button id="disk-remove" class="danger" hidden>删除本机密钥</button></div>
+        <small>本机配置文件 api-keys.json 明文存储，重启自动读取。清空输入只清除本次使用的密钥。更换或清空会清除该服务商的临时对话和模型缓存。</small>
+        <div class="row wrap"><button class="primary" id="discover">查询模型 →</button><button id="to-models">手动指定模型</button><button id="to-proxy" class="plain push">查看代理与线路 →</button></div>
+        <details id="vault-options"><summary>独立口令加密备份</summary>
+        <div class="row wrap"><input id="pass" type="password" placeholder="至少 12 个字符，不能与 API Key 相同" autocomplete="new-password" spellcheck="false"><button id="unlock" hidden>解锁</button><button id="save-key">加密保存</button><button class="danger" id="delete-key" hidden>删除记录</button></div>
+        <small id="vault-note" role="status">口令不上传、不保存，忘记后无法找回。重启应用后需手动解锁。</small>
+        </details>
+      </article>
+      <details class="card" id="client-options">
+        <summary>接入其他客户端</summary>
+        <div id="endpoints"></div>
+        <small>本机代理按地址选择服务商，不跨节点重试或转换协议。外部客户端需自行填写该服务商密钥。Claude Code 的地址不加 /v1。</small>
+      </details>
+    </div>
+    <div id="picker" hidden>
+      <div class="row wrap picker-controls">
+        <select id="model-scope" aria-label="查询范围"><option value="current">当前线路</option><option value="all">全部线路</option></select>
+        <button id="only-stars" aria-pressed="false">只看收藏</button>
+        <button class="push primary" id="query">查询模型</button>
+      </div>
+      <div class="row"><input type="search" id="search" aria-label="搜索或输入模型 ID" placeholder="搜索或直接输入模型 ID" autocomplete="off" spellcheck="false" maxlength="512"><button id="use" hidden>使用此 ID →</button></div>
+      <small id="catalog-note" role="status"></small>
+      <div id="catalog"></div>
+      <button id="more" hidden>显示更多</button>
+    </div>
+  </dialog>
   <dialog id="compare" aria-labelledby="compare-title">
     <h2 id="compare-title">线路对比</h2>
     <div class="row"><label class="push">代理地址<input id="compare-host" autocomplete="off" spellcheck="false" maxlength="253"></label><label>代理端口<input id="compare-port" type="number" min="1" max="65535"></label></div>

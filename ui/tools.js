@@ -133,27 +133,25 @@
     root.replaceChildren(group('td-library', group('td-row', el('h2','应用桌面'), filters),
       group('td-row', search, sort, refresh), grid, hint), info, dock);
 
+    function visible(app) {
+      return (filter === '应用库' || filter === detection(statuses.get(app.id))) &&
+        `${app.name} ${app.id}`.toLowerCase().includes(query.trim().toLowerCase());
+    }
     function drawGrid() {
       filters.replaceChildren(...['应用库','已安装','未检测到'].map(name => toggle(name, filter === name, () => {
         filter = name;
         query = search.value = '';
-        if (filter !== '应用库' && filter !== detection(statuses.get(current.id))) {
-          const first = order.find(id => filter === detection(statuses.get(id)));
-          if (first) {
-            current = apps.find(app => app.id === first);
-            tab = '模型';
-            drawInfo();
-          }
-        }
         drawGrid();
       })));
       sort.textContent = sorting ? '完成排序' : '自定义';
       hint.textContent = sorting ? '点击应用将其置顶。排序只保存在本机。' : '单击选择应用，双击已安装的应用启动。绿色圆点表示已安装。';
       const tiles = [];
-      for (const id of order) {
-        const app = apps.find(a => a.id === id), status = statuses.get(id);
-        if (filter !== '应用库' && filter !== detection(status)) continue;
-        if (!`${app.name} ${id}`.toLowerCase().includes(query.trim().toLowerCase())) continue;
+      const matches = order.map(id=>apps.find(a=>a.id===id)).filter(visible);
+      if (matches.length && !matches.includes(current)) {
+        current=matches[0]; tab='模型';
+      }
+      for (const app of matches) {
+        const id=app.id, status = statuses.get(id);
         const tile = toggle('', app === current, () => {
           if (sorting) {
             order.splice(order.indexOf(id),1);
@@ -179,6 +177,7 @@
         tiles.push(tile);
       }
       grid.replaceChildren(...(tiles.length ? tiles : [el('small',refresh.disabled ? '检测中…' : '未找到匹配的应用。')]));
+      drawInfo();
     }
 
     async function run(work) {
@@ -195,7 +194,7 @@
     }
     function launch(app) {
       const status = statuses.get(app.id);
-      if (!status?.binary || busy) return;
+      if (!status?.binary || busy || app!==current || !visible(app) || epoch!==generation) return;
       if (Date.now() - (launchedAt.get(app.id) || 0) < 2500) return toast('刚刚已请求启动，请查看已有窗口。');
       const adapter = adapterFor(app);
       if (adapter && draftFor(app).model.trim()) return configure(app,'applyLaunch');
@@ -234,10 +233,10 @@
         const warning = undo ? '将覆盖当前受管字段，恢复后移除备份。' :
           `首次应用会备份受管字段。请先关闭应用。${key ? '仅本次向目标 CLI 传递' + (node==='auto'?'本机路由令牌':'所选服务商的密钥') + '，其子进程可能继承。' : '请在启动环境设置 '+adapter.credential+'。'}不会写入密钥。${node === 'auto' ? '统一路由只用本次路由令牌，不要填服务商密钥。' : ''}`;
         const heading = start ? `应用配置并启动 ${app.name}？` : `${undo ? '恢复' : '应用'} ${app.name} 配置？`;
-        if (epoch !== generation || current !== app) return;
+        if (epoch !== generation || current !== app || !visible(app)) return;
         const details = start ? `${status.binary}\n${binding(draft)}\n${summary(app)}\n${credentialHint(app)}\n` : '';
         if (!await ask(heading, `${details}${preview.path}\n${preview.changes}\n备份：${preview.backup}。${warning}${undo ? '' : adapterNote(app)}`)) return;
-        if (epoch !== generation || current !== app) return toast('应用已切换，请重新确认。');
+        if (epoch !== generation || current !== app || !visible(app)) return toast('应用已切换，请重新确认。');
         try {
           if (key !== credential() || statuses.get(app.id)!==status) return toast('节点或凭据已变化，请重新确认。');
           await call(app, operation, {...args, confirmation:preview.confirmation, ...(key ? {launchKey:key} : {})});
@@ -263,6 +262,10 @@
         adapter ? el('small','启动前需确认') : checkbox('启动前预览', previewLaunch, checked => { previewLaunch = checked; }), start);
     }
     function drawInfo() {
+      if (!visible(current)) {
+        info.replaceChildren();dock.replaceChildren();
+        return;
+      }
       const app = current, status = statuses.get(app.id);
       const tabs = group('td-tabs', ...['模型',...Object.keys(guidance)].map(name => toggle(name, tab === name, () => {
         tab = name;
@@ -336,22 +339,19 @@
       model.disabled = route.disabled = wires.disabled = busy;
       const choices = group('td-choices');
       const models = provider ? session(provider).channels.get(d.wire)?.ids || [] : [];
-      const suggestions = el('datalist');
-      suggestions.id = 'td-models';
-      model.setAttribute('list',suggestions.id);
-      suggestions.append(...models.slice(0,500).map(id => option('',id)));
-      function drawChoices() {
-        choices.replaceChildren(...models.slice(0,5).map(id => {
+      function drawChoices(filter='') {
+        const matches=models.filter(id=>id.toLowerCase().includes(filter.trim().toLowerCase()));
+        choices.replaceChildren(...matches.slice(0,500).map(id => {
           const choice = toggle(id, d.model === id, () => {
             model.value = id;
-            model.oninput();
+            d.model=id;drawChoices();drawDock();
           });
           choice.title = id;
           choice.disabled = busy;
           return choice;
         }));
       }
-      model.oninput = () => { d.model = model.value; drawChoices(); drawDock(); };
+      model.oninput = () => { d.model = model.value; drawChoices(model.value); drawDock(); };
       drawChoices();
       const quick = action('快速添加模型', () => window.openProviderForTool(d.wire, result => {
         const node = result.node;
@@ -361,7 +361,7 @@
         if (epoch === generation) drawInfo();
       }), 'td-quick');
       quick.disabled = busy || !window.openProviderForTool;
-      info.append(group('td-select',group('td-row',route,protocol),model,suggestions,choices,quick));
+      info.append(group('td-select',group('td-row',route,protocol),model,choices,quick));
       const base = endpoint(d);
       const address = group('td-address',group('td-row',el('code',base),copyButton(base,'复制入口')),
         el('small',d.node === 'auto' ? '先启用统一路由，模型填别名。请用本次路由令牌，重新启用后需更换。' : '仅转发到此节点，请使用节点专用密钥。'));
@@ -376,17 +376,19 @@
         restore.disabled = busy || !status?.backup;
         info.append(group('td-row td-config',restore,apply));
       }
-      info.append(address);
+      if (adapter && nodes.length) {
+        const extra=el('details','','td-extra');
+        extra.append(el('summary','接入地址与配置详情'),address);
+        info.append(extra);
+      } else info.append(address);
     }
     refresh.disabled = true;
     statuses.clear();
     drawGrid();
-    drawInfo();
     Promise.all(apps.map(app => detect(app,epoch))).then(() => {
       if (epoch !== generation) return;
       refresh.disabled = false;
       drawGrid();
-      drawInfo();
     });
   }
   window.TDTools = {render};

@@ -4,8 +4,8 @@
 const {invoke, Channel} = window.__TAURI__.core;
 const $ = id => document.getElementById(id);
 const mac = /Mac/.test(navigator.platform);
-const pages = ['chat','history','board','access','models','router','proxy','tools','usage','monitor','studio','options'];
-const centers = {connect:['board','access','models','proxy'], data:['monitor','usage']};
+const pages = ['chat','history','board','router','proxy','tools','usage','monitor','studio','options'];
+const centers = {connect:['board','proxy'], data:['monitor','usage']};
 const lastTab = {connect:'board', data:'monitor'};
 const centerOf = name => Object.keys(centers).find(id=>centers[id].includes(name));
 const wires = ['openai','anthropic'];
@@ -24,8 +24,24 @@ const presets = [
 let providers = [], selected, version, page = 'chat';
 let pendingChat, editing, syncing = false, vaultBusy = false, lifetime = 0;
 const sessions = new Map();
+function rememberModel(p,wire,model) {
+  if (/^(sk-|bearer\s)|^[a-f0-9]{64}$/i.test(model) || [...sessions.values()].some(s=>s.key&&model.includes(s.key))) return false;
+  try {
+    localStorage.setItem(`td:model:${p.id}:${wire}`,model);
+    localStorage.setItem(`td:wire:${p.id}`,wire);
+    localStorage.setItem('td:last-provider',p.id);
+    return true;
+  } catch {return false;}
+}
 function session(p = selected) {
-  if (!sessions.has(p.id)) sessions.set(p.id, {key:'', wire:p.openai?'openai':'anthropic', channels:new Map()});
+  if (!sessions.has(p.id)) {
+    let wire=p.openai?'openai':'anthropic';
+    try {
+      const saved=localStorage.getItem(`td:wire:${p.id}`);
+      if(wires.includes(saved)&&p[saved])wire=saved;
+    } catch {}
+    sessions.set(p.id, {key:'',wire,channels:new Map()});
+  }
   return sessions.get(p.id);
 }
 function channel() {
@@ -56,6 +72,8 @@ function action(label, run, cls = '') {
 let toastTimer;
 function toast(message) {
   clearTimeout(toastTimer);
+  const host = $('connection').open ? $('connection') : document.body;
+  if(host && $('toast').parentNode!==host) host.append($('toast'));
   $('toast').textContent = message;
   $('toast').hidden = false;
   toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3200);
@@ -84,7 +102,7 @@ function renderRail() {
     const btn = action('', () => {
       if (blocked()) return;
       selected = p;
-      navigate(!p.enabled || ['monitor','usage','options'].includes(page) ? 'access' : page);
+      navigate(!p.enabled || ['monitor','usage','options'].includes(page) ? 'board' : page);
     });
     btn.append(el('span', p.name));
     if (!p.enabled) btn.append(el('small','已停用','push'));
@@ -108,23 +126,78 @@ function renderRail() {
     btn.setAttribute('aria-pressed', String(session().wire === wire));
   }
 }
+let pickerOrigin;
+function closeConnection() {
+  if (!$('connection').open) return;
+  if (pickerOrigin && providers.includes(pickerOrigin.provider)) {
+    selected=pickerOrigin.provider;
+    session().wire=pickerOrigin.wire;
+  }
+  pickerOrigin=null;
+  flushKeyWrites();
+  $('connection').close();
+  $('key').value = $('pass').value = $('search').value = '';
+  $('catalog').replaceChildren();
+  $('credentials').hidden = $('picker').hidden = true;
+}
+function showConnection(pick=false) {
+  if (!$('connection').open || !pick) {
+    $('model-scope').value='current';starsOnly=false;
+    $('vault-options').open=false;$('client-options').open=false;
+  }
+  if (!selected) return navigate('board');
+  if (!$('connection').open && pick && (page==='studio'||page==='chat')) {
+    pickerOrigin={provider:selected,wire:session().wire};
+  }
+  if (pendingSave && pendingSave.provider!==selected) flushKeyWrites();
+  pick = pick && selected.enabled;
+  $('connection-switch').hidden=false;
+  $('connection-wires').hidden=wires.filter(w=>selected[w]).length<2;
+  $('credentials').hidden = pick;
+  $('picker').hidden = !pick;
+  $('connection-title').textContent = pick ? `${selected.name} · 选择模型` : '接入设置';
+  $('connection-switch').textContent = pick ? '配置密钥' : '选择模型';
+  $('connection-switch').disabled = blocked() || !selected.enabled;
+  $('connection-switch').onclick = () => showConnection(!pick);
+  $('connection-wires').replaceChildren(...wires.filter(w=>selected[w]).map(w=>{
+    const btn=action(w==='openai'?'OpenAI':'Anthropic',()=>{
+      if(blocked())return;
+      session().wire=w;renderRail();showConnection(pick);
+    });
+    btn.setAttribute('aria-pressed',String(w===session().wire));
+    return btn;
+  }));
+  if (pick) {
+    $('key').value = $('pass').value = '';
+    // Filters belong to this picker visit, not the provider's chat session.
+    if (!$('connection').open) {
+      for (const c of session().channels.values()) {
+        c.search='';c.limit=60;
+      }
+    }
+    renderModels();
+  } else {
+    $('catalog').replaceChildren();
+    renderAccess();
+  }
+  if (!$('connection').open) $('connection').showModal();
+  if(pick) $('search').focus();
+  $('connection').scrollTop=0;
+}
+$('connection-close').onclick=()=>navigate(page);
+$('connection').oncancel=e=>{e.preventDefault();if(!vaultBusy)navigate(page);};
 function navigate(next) {
   if(window.TDStudio?.busy()){toast('请先停止助手回答');return;}
+  closeConnection();
   page = next;
-  const empty = !selected && ['access','models','proxy','monitor'].includes(page);
+  const empty = !selected && ['proxy','monitor'].includes(page);
   $('empty').hidden = !empty;
   // Hidden panels should not retain credentials, deleted conversations or
   // event handlers for a different provider. Restore only the active session.
-  if(pendingSave && (page !== 'access' || pendingSave.provider!==selected)) flushKeyWrites();
-  if (empty || page !== 'access') $('key').value = $('pass').value = '';
   if (empty || page !== 'chat') {
     $('draft').value = '';
     $('messages').replaceChildren();
     if (pendingChat) pendingChat.body = null;
-  }
-  if (empty || page !== 'models') {
-    $('catalog').replaceChildren();
-    $('manual').value = $('search').value = '';
   }
   const center = centerOf(page);
   if (center === 'data') lastTab.data = page;
@@ -141,7 +214,7 @@ function navigate(next) {
     } else button.setAttribute('aria-current',name===page?'page':'false');
   }
   $('title').textContent = page==='chat'?'工作台':$('nav-' + (center || page)).textContent;
-  $('route').hidden = !selected || !['chat','access','models'].includes(page);
+  $('route').hidden = !selected || page !== 'chat';
   $('probe').hidden = empty || page !== 'monitor';
   $('inactive').hidden = $('route').hidden || selected.enabled;
   renderRail();
@@ -158,8 +231,6 @@ function navigate(next) {
     if(page==='chat')renderChat();
     return;
   }
-  if (page === 'access') renderAccess();
-  if (page === 'models') renderModels();
   if (page === 'chat') renderChat();
   if (page === 'proxy') renderProxy();
   if (page === 'monitor') renderMetrics();
@@ -193,7 +264,7 @@ for (const wire of wires) $('wire-' + wire).onclick = () => {
   navigate(page);
 };
 $('to-proxy').onclick = $('gateway').onclick = () => navigate('proxy');
-$('current').onclick = () => navigate('access');
+$('current').onclick = () => showConnection();
 $('enable').onclick = () => { if (!blocked()) editProvider(selected); };
 
 // Provider addresses cannot be edited in place. Never reuse a session when
@@ -254,7 +325,7 @@ async function settings(change = null, comparison = false, onboarding = null) {
   if (blocked()) return;
   syncing = true;
   renderRail();
-  if (selected && page === 'access') renderVault();
+  if (selected && $('connection').open && !$('credentials').hidden) renderVault();
   $('apply').disabled = $('dismiss').disabled = $('delete-provider').disabled = true;
   const generation = lifetime;
   try {
@@ -277,7 +348,9 @@ async function settings(change = null, comparison = false, onboarding = null) {
       }
     }
     const added = next.find(p => !providers.some(old => old.id === p.id));
-    selected = (change?.action === 'add' && added) || next.find(p => p.id === selected?.id) || next.find(p=>p.enabled) || next[0];
+    let last;
+    if (!selected && !change) try {last=localStorage.getItem('td:last-provider');} catch {}
+    selected = (change?.action === 'add' && added) || next.find(p => p.id === selected?.id) || next.find(p=>p.enabled && p.id===last) || next.find(p=>p.enabled) || next[0];
     version = data.version;
     providers = next;
     $('issue').hidden = true;
@@ -303,7 +376,7 @@ async function settings(change = null, comparison = false, onboarding = null) {
         if (onboarding.disk && key && !pass && !await saveDisk(added)) extra='，密钥未保存，请重试';
         if(model){
           const c=channel();c.model=c.manual=model;if(ids.length)c.ids=ids;
-          try{localStorage.setItem(`td:model:${added.id}:${wire}`,model);}catch{extra='，默认模型未能持久保存';}
+          if(!rememberModel(added,wire,model))extra='，默认模型未能持久保存';
         }
         if(pass){
           try{const name=storageName(added.id);localStorage.setItem(name,await seal(name,pass,key));}
@@ -313,9 +386,15 @@ async function settings(change = null, comparison = false, onboarding = null) {
       }
       $(comparison?'compare':'editor').close();
       if(!comparison)resetOnboard();
-      page = comparison?'proxy':onboarding?.quick?'tools':'access';
+      page = comparison?'proxy':onboarding?.quick?'tools':'board';
       if (change.action === 'delete') {
-        try { localStorage.removeItem(storageName(change.id));for(const wire of wires)localStorage.removeItem(`td:model:${change.id}:${wire}`);toast('服务商已删除'); }
+        try {
+          localStorage.removeItem(storageName(change.id));
+          localStorage.removeItem(`td:wire:${change.id}`);
+          if(localStorage.getItem('td:last-provider')===change.id)localStorage.removeItem('td:last-provider');
+          for(const wire of wires)localStorage.removeItem(`td:model:${change.id}:${wire}`);
+          toast('服务商已删除');
+        }
         catch { toast('服务商已删除，但未能清理本机密文。'); }
         try {await keyFile('delete',change.id);} catch {toast('服务商已删除，但本机密钥文件清理失败。');}
       } else toast(comparison?'已保存出站线路，新请求生效':'服务商配置已保存'+extra);
@@ -426,7 +505,7 @@ function editProvider(p,quick=null) {
 window.openProviderForTool=(wire,callback)=>editProvider(null,{wire,callback});
 $('reload').onclick = $('retry').onclick = () => settings();
 $('first-add').onclick = $('add').onclick = () => editProvider();
-$('edit').onclick = () => editProvider(selected);
+$('edit').onclick = () => {closeConnection();editProvider(selected);};
 $('preset').onchange = () => {
   fillProvider(presets[$('preset').value]);$('new-key').value=$('new-pass').value='';chooseWire();invalidateDraft();
 };
@@ -514,7 +593,7 @@ function saveDisk(p, remove=false) {
   const state=session(p), key=state.key, revision=version;
   if (!remove && !validKey(key)) {toast('请先输入有效的密钥。');return Promise.resolve(false);}
   state.diskStatus = remove ? '删除中…' : '保存中…';
-  if (selected===p && page==='access') renderVault();
+  if (selected===p && $('connection').open && !$('credentials').hidden) renderVault();
   writes = writes.then(async()=>{
     try {
       if (revision!==version || !providers.includes(p)) throw Error();
@@ -526,7 +605,7 @@ function saveDisk(p, remove=false) {
       state.diskStatus=remove?'删除失败':'保存失败';
       toast(`${p.name}：${state.diskStatus}，请检查本机密钥文件权限。`);
       return false;
-    } finally { if (selected===p && page==='access') renderVault(); }
+    } finally { if (selected===p && $('connection').open && !$('credentials').hidden) renderVault(); }
   });
   return writes;
 }
@@ -540,7 +619,7 @@ function setKey(value) {
   session().channels.clear();
   $('messages').replaceChildren();
   $('catalog').replaceChildren();
-  $('draft').value = $('manual').value = $('search').value = '';
+  $('draft').value = $('search').value = '';
   renderRail();
 }
 function renderVault() {
@@ -629,7 +708,7 @@ async function vault(op) {
     toast(op === 'legacy' ? '旧版钥匙串无记录或未获授权。' : op === 'unlock' ? '解锁失败，请检查口令和加密记录。' : '操作失败，请检查本机存储权限和空间。');
   } finally {
     vaultBusy = false;
-    navigate(page);
+    if ($('connection').open) {renderRail();showConnection();} else navigate(page);
   }
 }
 $('key').oninput = event => {
@@ -665,7 +744,7 @@ $('delete-key').onclick = () => vault('delete');
 $('legacy').onclick = () => vault('legacy');
 
 function needKey() {
-  navigate('access');
+  showConnection();
   toast('请先输入或解锁当前服务商的 API Key。');
   $('key').focus();
 }
@@ -673,12 +752,22 @@ function selectModel(raw) {
   if (blocked() || !selected.enabled) return;
   const model = raw.trim();
   if (!validKey(session().key)) { needKey(); return; }
-  if (!model || model.length > 512 || /[\r\n\0]/.test(model)) {
-    toast('请输入有效的模型 ID。'); $('manual').focus(); return;
+  if (/^sk-/i.test(model) || model.includes(session().key) || !model || model.length > 512 || /[\r\n\0]/.test(model)) {
+    toast('请输入有效的模型 ID。'); $('search').focus(); return;
   }
-  channel().model = channel().manual = model;
-  navigate('chat');
-  $('draft').focus();
+  const c=channel();
+  c.model=c.manual=model;
+  c.search='';
+  pickerOrigin=null;
+  const saved=rememberModel(selected,session().wire,model);
+  if(page==='studio') {
+    window.TDStudio?.keepDraftForSelection();
+    navigate('studio');
+  } else {
+    navigate('chat');
+    $('draft').focus();
+  }
+  if(!saved) toast('本次选择已生效，但未能保存到本机。');
 }
 const boardStats = new Map();
 function updateBoardStats() {
@@ -710,12 +799,12 @@ function renderBoard() {
     if (!model) try { model = localStorage.getItem(`td:model:${p.id}:${wire}`); } catch {}
     const card = el('article','',p === selected ? 'board-card current' : 'board-card');
     const head = el('div','','row'), detail = el('div','','row'), foot = el('div','','row');
-    const open = next => {
+    const open = pick => {
       if (blocked() || !providers.includes(p)) return;
       selected = p;
-      navigate(next);
+      navigate('board');showConnection(pick);
     };
-    const name = action(p.name,()=>open('access'),'board-name'); name.title = `${p.name} · 管理密钥与接入地址`;
+    const name = action(p.name,()=>open(false),'board-name'); name.title = `${p.name} · 管理密钥与接入地址`;
     const edit = action('编辑',()=>editProvider(p),'plain push');
     head.append(boardIcon(host,p.name),name,edit);
     const delay = el('small',p.enabled?'未测速':'已停用','push'); delay.title = '服务商连接池延迟';
@@ -724,7 +813,7 @@ function renderBoard() {
     const usage = el('small',p.enabled?'暂无用量数据':'不转发请求'); usage.title = '本次网关运行期间的服务商用量';
     if (p.enabled) boardStats.set(p.id,{delay,usage});
     const ready = p.enabled && validKey(state?.key || '');
-    const manage = action(!p.enabled?'管理':ready?'选择模型 →':'配置密钥 →',()=>open(ready?'models':'access'),'plain push');
+    const manage = action(!p.enabled?'管理':ready?'选择模型 →':'配置密钥 →',()=>open(ready),'plain push');
     foot.append(usage,manage);
     const address = el('small',host,'board-host'); address.title = host;
     card.append(head,detail,address,foot);
@@ -753,28 +842,52 @@ $('model-usage').onclick = async () => {
   await refresh();
   if (page === 'board') toast(metrics?'已刷新网关用量':'网关未连接');
 };
+let starsOnly=false;
 function renderModels() {
-  window.TDStudio?.catalog();
-  const c = channel();
-  $('manual').value = c.manual;
-  $('search').value = c.search;
-  $('query').disabled = blocked() || !!c.loading || !selected.enabled;
-  $('query').textContent = c.loading ? '正在查询…' : c.ids ? '刷新目录' : '查询模型';
-  $('use').disabled = blocked() || !selected.enabled;
-  const matches = (c.ids || []).filter(id => id.toLowerCase().includes(c.search.trim().toLowerCase()));
-  const note = !session().key ? '请先配置密钥。' : c.ids ? `${matches.length} / ${c.ids.length} 个模型` : '点击「查询模型」获取目录。';
-  $('catalog-note').textContent = c.loading ? '正在读取目录…' : c.error || note;
-  $('more').hidden = matches.length <= c.limit;
-  $('catalog').replaceChildren(...matches.slice(0,c.limit).map(id => {
-    const item = el('div','',id === c.model ? 'card selected' : 'card');
-    const row = el('div','','row');
-    const choose = action(id === c.model ? '继续对话' : '对话 →', () => selectModel(id), 'push');
-    choose.disabled = blocked();
-    row.append(copyButton(id,'复制 ID'),choose);
-    item.append(el('code',id),row);
+  const c=channel(), all=$('model-scope').value==='all', studio=window.TDStudio;
+  const scan=studio?.scanState(), loading=all?scan?.scanning:c.loading;
+  const term=c.search.trim().toLowerCase();
+  const pool=studio ? studio.models(all) : (c.ids||[]).map(model=>({p:selected,wire:session().wire,model}));
+  const matches=pool.filter(({p,wire,model,star})=>(!starsOnly||star) && (all?[p.name,wire,model].join(' '):model).toLowerCase().includes(term));
+  $('connection-wires').hidden=all || $('connection-wires').children.length<2;
+  $('connection-title').textContent=all?'全部线路 · 选择模型':`${selected.name} · 选择模型`;
+  $('connection-switch').hidden=all;
+  $('only-stars').setAttribute('aria-pressed',String(starsOnly));
+  $('search').placeholder=all?'搜索服务商、协议或模型 ID':'搜索或直接输入模型 ID';
+  if ($('search').value!==c.search) $('search').value=c.search;
+  $('query').disabled=blocked()||!!loading||!!scan?.scanning;
+  $('query').textContent=loading?'查询中…':all?'查询全部已解锁节点':c.ids?'刷新模型':'查询模型';
+  $('use').hidden=all||!term||matches.some(entry=>entry.model===c.search.trim());
+  $('use').textContent='手动使用此 ID';
+  $('use').disabled=blocked()||!selected.enabled;
+  const info=all?scan?.summary:c.error;
+  const empty=starsOnly?'暂无匹配的收藏':term?'没有匹配的模型':all?'点击查询以读取已解锁节点':!session().key?'请先配置密钥':'查询模型或直接输入模型 ID';
+  $('catalog-note').textContent=loading?'正在读取模型…':[info,matches.length?`${matches.length} ${all?'条线路':'个模型'}`:info?'':empty].filter(Boolean).join(' · ');
+  $('more').hidden=matches.length<=c.limit;
+  $('catalog').replaceChildren(...matches.slice(0,c.limit).map(entry=>{
+    const {p,wire,model,star}=entry;
+    const active=p===selected&&wire===session().wire&&model===c.model;
+    const item=el('div','','row model-choice'+(active?' selected':''));
+    const label=el('div','','model-label'),actions=el('div','','row');
+    label.append(el('code',model));
+    if(all)label.append(el('small',`${p.name} · ${wire}`));
+    const choose=action(page==='studio'?'选用':active?'继续对话':'对话',()=>{
+      if(blocked()||!providers.includes(p)||!p.enabled||!p[wire])return;
+      selected=p;session().wire=wire;selectModel(model);
+    });
+    choose.disabled=blocked();
+    actions.append(copyButton(model,'复制 ID'),choose);
+    if(studio){
+      const fav=action(star?'★':'☆',()=>studio.toggleStar(entry),'plain model-star');
+      fav.title=star?'取消收藏':'收藏模型';fav.setAttribute('aria-label',fav.title+' '+model);fav.setAttribute('aria-pressed',String(star));
+      item.append(fav);
+    }
+    item.append(label,actions);
     return item;
   }));
 }
+$('model-scope').onchange=()=>{channel().limit=60;renderModels();};
+$('only-stars').onclick=()=>{starsOnly=!starsOnly;channel().limit=60;renderModels();};
 function requestArgs() {
   return {node:selected.id, anthropic:session().wire === 'anthropic', key:session().key};
 }
@@ -790,7 +903,7 @@ async function queryModels() {
   c.loading = true;
   c.search = c.error = '';
   c.limit = 60;
-  navigate('models');
+  showConnection(true);
   try {
     const ids = await invoke('models', args);
     if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim() || id.includes(args.key))) throw Error();
@@ -801,16 +914,34 @@ async function queryModels() {
   } finally {
     c.loading = false;
     // A key change invalidates the channel rather than reusing its results.
-    if (page === 'models' && selected && c === channel()) renderModels();
+    if ($('connection').open && !$('picker').hidden && selected && c === channel()) renderModels();
   }
 }
-$('query').onclick = $('discover').onclick = queryModels;
-$('choose').onclick = $('to-models').onclick = () => navigate('models');
+$('discover').onclick = queryModels;
+$('query').onclick=()=>$('model-scope').value==='all'?window.TDStudio.scan():queryModels();
+$('choose').onclick = $('to-models').onclick = () => showConnection(true);
 $('search').oninput = () => { channel().search = $('search').value; channel().limit = 60; renderModels(); };
 $('more').onclick = () => { channel().limit += 60; renderModels(); };
-$('manual').oninput = () => { channel().manual = $('manual').value; };
-$('use').onclick = () => selectModel($('manual').value);
-$('manual').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) $('use').click(); };
+$('use').onclick=()=>{if(!$('use').hidden)selectModel($('search').value);};
+$('search').onkeydown=e=>{
+  if(e.key==='Escape'&&!e.isComposing){
+    e.preventDefault();
+    if($('search').value){
+      $('search').value='';
+      $('search').oninput();
+    }else if(!vaultBusy)navigate(page);
+    return;
+  }
+  if(e.key!=='Enter'||e.isComposing)return;
+  e.preventDefault();
+  const model=$('search').value.trim();
+  if(!model)return;
+  if($('model-scope').value==='all')return toast('请选择列表中对应的服务商和模型。');
+  const c=channel();
+  const exact=window.TDStudio ? window.TDStudio.models(false).some(m=>m.model===model&&(!starsOnly||m.star)) : c.ids?.includes(model);
+  if(exact)selectModel(model);
+  else toast('请从结果中选择模型，或点击「手动使用此 ID」。');
+};
 
 // Only completed pairs enter history. A failed/cancelled request retains the
 // draft for retry, without sending the partial answer on the next turn.
@@ -886,8 +1017,8 @@ function renderChat() {
   if(!$('welcome').hidden)window.TDHistory?.recent?.($('recent'));
   window.refreshSilk?.();
   $('hint').textContent = !keyed ? `先为 ${selected.name} 配置密钥，再选择模型。` : !c.model ?
-    '从接入中心的模型目录选择模型，或直接输入模型 ID。' : `消息将发送至 ${selected.name} · ${c.model}`;
-  $('start').textContent = keyed ? '前往模型目录 →' : '配置 API Key →';
+    '从模型管理卡片选择模型，或直接输入模型 ID。' : `消息将发送至 ${selected.name} · ${c.model}`;
+  $('start').textContent = keyed ? '选择模型 →' : '配置 API Key →';
   $('start').hidden = keyed && !!c.model;
   $('start').disabled = blocked();
   $('messages').replaceChildren();
@@ -952,8 +1083,8 @@ async function send() {
 }
 $('start').onclick = () => {
   if(!selected){editProvider();return;}
-  if (validKey(session().key)) navigate('models');
-  else { navigate('access'); $('key').focus(); }
+  if (validKey(session().key)) showConnection(true);
+  else { showConnection(); $('key').focus(); }
 };
 for(const [id,text] of Object.entries({code:'请审查下面的代码，给出需要优先修复的问题和验证方法：',proxy:'请帮我诊断以下网络连接问题，区分网关、代理和上游服务：',notes:'请把以下内容整理为重点、待确认事项和下一步行动：'})){
   $('suggest-'+id).onclick=()=>{if(blocked()||!selected)return;const t=thread();t.draft=text+'\n'+t.draft;$('draft').value=t.draft;chatControls();$('draft').focus();};
@@ -1065,7 +1196,7 @@ function renderProxy() {
   $('proxy-list').replaceChildren(...ordered.map(p=>{
     const card=el('article','','card'), header=el('div','','row wrap');
     if(p.id===selected.id)card.className+=' current-provider';
-    const manage=action('管理',()=>{if(!blocked()){selected=p;navigate('access');}},'plain');
+    const manage=action('管理',()=>{if(!blocked()){selected=p;showConnection();}},'plain');
     header.append(el('h3',p.name),el('span',!p.enabled?'已停用':p.keepalive?'保活 30 秒':'保活关闭','tag'),el('span',`出站 ${proxySummary(p)}`,'tag'),el('code',p.id,'push'),manage);
     if(p.id===selected.id)header.append(el('small','当前节点'));
     card.append(header);
@@ -1171,7 +1302,7 @@ function clearMemory() {
   sessions.clear();
   if (pendingChat) invoke('cancel').catch(() => {});
   pendingChat = null;
-  for (const id of ['key','pass','draft','search','manual']) $(id).value = '';
+  for (const id of ['key','pass','draft','search']) $(id).value = '';
   $('messages').replaceChildren();
   $('catalog').replaceChildren();
   navigate(page);
@@ -1182,7 +1313,7 @@ $('lock-all').onclick = async () => {
   }
 };
 window.addEventListener('pagehide',clearMemory);
-window.addEventListener('storage',() => { if (selected && page === 'access') renderVault(); });
+window.addEventListener('storage',() => { if (selected && $('connection').open && !$('credentials').hidden) renderVault(); });
 navigate('chat');
 settings();
 refresh();

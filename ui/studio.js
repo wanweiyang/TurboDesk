@@ -20,54 +20,37 @@
   let plugins=[];
   for(const item of load(topic).slice(0,32)){try{plugins.push(plugin(item));}catch{ /* Skip invalid local records. */ }}
   let favorites=new Set(load(starsKey).filter(s=>typeof s==='string').slice(0,300));
-  let query='',starsOnly=false,scanning=false,epoch=0,summary='';
+  let scanning=false,epoch=0,summary='';
   let instruction='',assistantDraft='',assistantContext='',assistantReply='',assistantRun;
   const identity=(p,wire,model)=>JSON.stringify([p.id,wire,model]);
-  function use(p,wire,model){
-    if(blocked()||!providers.includes(p)||!p.enabled||!p[wire])return;
-    selected=p;session().wire=wire;
-    selectModel(model);
-  }
-  function catalog(){
-    const box=$('unified'),pool=[];
-    for(const p of providers.filter(p=>p.enabled))for(const wire of wires.filter(w=>p[w])){
-      const c=session(p).channels.get(wire);
-      const models=new Set(c?.ids||[]);
-      if(c?.model)models.add(c.model);
-      for(const entry of favorites){try{const [id,w,m]=JSON.parse(entry);if(id===p.id&&w===wire&&typeof m==='string')models.add(m);}catch{}}
-      for(const model of models)pool.push({p,wire,model,star:favorites.has(identity(p,wire,model))});
-    }
-    pool.sort((a,b)=>Number(b.star)-Number(a.star)||a.model.localeCompare(b.model));
-    const filter=el('input'),list=el('div','','unified-list'),count=el('small');
-    filter.type='search';filter.placeholder='跨服务商搜索名称、协议、模型 ID';filter.value=query;
-    const all=action(scanning?'读取中…':'查询全部已解锁节点',scan,'primary');all.disabled=scanning||blocked();
-    const fav=action(starsOnly?'显示全部':'只看收藏',()=>{starsOnly=!starsOnly;catalog()});
-    const draw=()=>{
-      const matches=pool.filter(({p,wire,model,star})=>(!starsOnly||star)&&[p.name,wire,model].join(' ').toLowerCase().includes(query.toLowerCase()));
-      count.textContent=`${matches.length} 条模型线路 · ${summary||'聚合已查目录和收藏，收藏不代表已验证可调用'}`;
-      list.replaceChildren();let offset=0;
-      const more=()=>{
-        for(const {p,wire,model,star} of matches.slice(offset,offset+60)){
-          const label=action(star?'★':'☆',()=>{
-            const k=identity(p,wire,model),next=new Set(favorites);
-            if(star)next.delete(k);else if(next.size>=300||secret(model))return toast('模型 ID 不适合保存或已达到收藏上限');else next.add(k);
-            if(persist(starsKey,[...next])){favorites=next;catalog();}
-          },'plain');label.title=star?'取消收藏':'收藏模型';
-          const line=row(label,el('code',model),el('span',`${p.name} · ${wire}`,'tag'),action('对话',()=>use(p,wire,model)));
-          line.className+=' unified-row';list.append(line);
+  function models(all){
+    const pool=[];
+    for(const p of providers.filter(p=>p.enabled && (all || p===selected))){
+      for(const wire of wires.filter(w=>p[w] && (all || w===session().wire))){
+        const c=session(p).channels.get(wire);
+        const ids=new Set(c?.ids||[]);
+        if(c?.model)ids.add(c.model);
+        for(const entry of favorites){
+          try{const [id,w,m]=JSON.parse(entry);if(id===p.id&&w===wire&&typeof m==='string')ids.add(m);}catch{}
         }
-        offset+=60;if(offset<matches.length){const btn=action('更多结果',()=>{btn.remove();more();});list.append(btn);}
-      };more();
-    };
-    filter.oninput=()=>{query=filter.value.trim();draw();};
-    box.replaceChildren(row(el('h3','统一目录'),el('span','','push'),fav,all),filter,count,list);draw();
+        for(const model of ids)pool.push({p,wire,model,star:favorites.has(identity(p,wire,model))});
+      }
+    }
+    return pool.sort((a,b)=>Number(b.star)-Number(a.star)||a.model.localeCompare(b.model));
+  }
+  function toggleStar({p,wire,model,star}){
+    const k=identity(p,wire,model),next=new Set(favorites);
+    if(star)next.delete(k);
+    else if(next.size>=300||secret(model))return toast('模型 ID 不适合保存或已达到收藏上限');
+    else next.add(k);
+    if(persist(starsKey,[...next])){favorites=next;renderModels();}
   }
   async function scan(){
     if(scanning||blocked())return;
     const jobs=[];
     for(const p of providers)if(p.enabled&&validKey(session(p).key))for(const wire of wires)if(p[wire])jobs.push([p,wire]);
     if(!jobs.length)return toast('请先填写或解锁至少一个节点的密钥');
-    const run=++epoch;scanning=true;summary='正在查询…';catalog();let ok=0,failed=0;
+    const run=++epoch;scanning=true;summary='正在查询…';renderModels();let ok=0,failed=0;
     const worker=async()=>{
       while(jobs.length&&epoch===run){
         const [p,wire]=jobs.shift();if(!providers.includes(p))continue;
@@ -87,7 +70,7 @@
     await Promise.all([worker(),worker(),worker()]);
     if(run!==epoch)return;
     scanning=false;summary=`${ok} 个目录成功，${failed} 个失败`;
-    if(page==='models'&&selected)renderModels();
+    if($('connection').open&&!$('picker').hidden&&selected)renderModels();
   }
   function importFile(accept,limit,callback){
     const input=el('input');input.type='file';input.accept=accept;
@@ -115,7 +98,7 @@
     input.oninput=()=>{assistantDraft=input.value;draw();};picker.onchange=()=>{instruction=picker.value;draw();};
     const prepare=action('写入对话草稿',async()=>{
       if(blocked())return toast('请等待当前操作完成');
-      if(!selected?.enabled||!channel().model||!session().key)return toast('请先在接入中心的模型目录选择可用模型');
+      if(!selected?.enabled||!channel().model||!session().key)return toast('请先在接入中心的模型管理中选择可用模型');
       if(!assistantDraft.trim())return toast('请填写待处理内容');
       if(thread().draft && thread().draft!==assistantDraft && !await ask('覆盖原草稿？','此前未发送的草稿将被替换。'))return;
       thread().draft=generate();assistantDraft='';navigate('chat');$('draft').focus();
@@ -146,7 +129,7 @@
       const p=metrics?.probes?.[selected.id];instruction='网关诊断';picker.value=instruction;
       assistantDraft=input.value=`协议：${session().wire}，出站方式：${selected.proxy?.mode||'direct'}，网关：${metrics?'在线':'离线'}，最近连接池延迟：${p?.warm_ms||'未知'} ms，HTTP 状态：${p?.status||'未知'}。请解释上述数据并给出排查建议。`;draw();
     });
-    box.append(row(el('h2','AI 助手'),picker),el('small',context?`${selected.name} · ${channel().model||'尚未选择模型'} · 回复只提供建议，不执行命令`:'请先添加服务商'),input,el('small','发送内容预览'),preview,row(action('选择模型',()=>navigate('models')),diagnose,prepare,run,stop),note,output);draw();show();
+    box.append(row(el('h2','AI 助手'),picker),el('small',context?`${selected.name} · ${channel().model||'尚未选择模型'} · 回复只提供建议，不执行命令`:'请先添加服务商'),input,el('small','发送内容预览'),preview,row(action('选择模型',()=>showConnection(true)),diagnose,prepare,run,stop),note,output);draw();show();
     const ext=el('article','','card'),name=el('input'),body=el('textarea');name.placeholder='插件名称';body.placeholder='示例：把以下内容整理成会议纪要：{{input}}';
     const add=action('保存插件',()=>{try{savePlugin(plugin({schema:'turbodesk.prompt.1',name:name.value,prompt:body.value}));}catch{toast('名称和模板不能为空，须包含 {{input}}，不得含凭据。');}});
     const loadFile=action('导入 JSON',()=>importFile('.json',65536,async raw=>{const p=plugin(raw);if(await ask(`添加 ${p.name}？`,p.prompt.slice(0,450)))savePlugin(p);}));
@@ -174,11 +157,16 @@
   window.restoreThread=async({node,wire,model,messages})=>{
     const p=providers.find(x=>x.id===node&&x.enabled&&x[wire]);
     if(!p||blocked()){toast('原节点不可用或正在操作中');return false;}
-    if(!validKey(session(p).key)){selected=p;navigate('access');toast('先解锁原服务商，再从历史中继续');return false;}
+    if(!validKey(session(p).key)){selected=p;showConnection();toast('先解锁原服务商，再从历史中继续');return false;}
     const prior=session(p).channels.get(wire)?.threads.get(model);
     if((prior?.draft||prior?.messages.length)&&!await ask('载入历史对话？','将替换该模型当前的临时对话与草稿。'))return false;
     selected=p;session().wire=wire;channel().model=channel().manual=model;channel().threads.set(model,{messages,draft:'',note:''});navigate('chat');return true;
   };
-  window.TDStudio={catalog,render,busy:()=>!!assistantRun,clear(){epoch++;scanning=false;if(assistantRun)invoke('cancel').catch(()=>{});assistantRun=null;assistantReply=assistantDraft=summary=query='';$('studio').replaceChildren();$('unified').replaceChildren();}};
+  function keepDraftForSelection(){
+    const next=JSON.stringify([selected.id,session().wire,channel().model]);
+    if(next!==assistantContext)assistantReply='';
+    assistantContext=next;
+  }
+  window.TDStudio={models,toggleStar,scan,scanState:()=>({scanning,summary}),render,keepDraftForSelection,busy:()=>!!assistantRun,clear(){epoch++;scanning=false;if(assistantRun)invoke('cancel').catch(()=>{});assistantRun=null;assistantReply=assistantDraft=summary='';$('studio').replaceChildren();$('catalog').replaceChildren();}};
   init();
 })();

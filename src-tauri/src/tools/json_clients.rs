@@ -1,6 +1,10 @@
 //! Single-file OpenAI-compatible clients. Only selectors and container presence
 //! go into the backup; we never copy credentials or unrelated provider entries.
 use super::*;
+use jsonc_parser::{
+    cst::{CstInputValue, CstObject, CstRootNode},
+    parse_to_serde_value,
+};
 
 const CONFLICT: &str = "已有同名模型、独立提供商或外部修改的配置，未覆盖。请手动检查。";
 const QWEN_ENV: &str = "TURBODESK_QWEN_API_KEY";
@@ -12,7 +16,14 @@ pub(super) fn config(
     restore: bool,
     snapshot: Option<&Value>,
 ) -> Result<(String, Value)> {
-    let mut doc: Value = serde_json::from_str(source).map_err(|_| INVALID)?;
+    let commented = matches!(tool, "opencode" | "mimo-cli");
+    let mut doc: Value = if commented {
+        parse_to_serde_value(source, &Default::default())
+            .map_err(|_| INVALID)?
+            .ok_or(INVALID)?
+    } else {
+        serde_json::from_str(source).map_err(|_| INVALID)?
+    };
     if !doc.is_object() || (restore && snapshot != Some(target)) {
         return Err(INVALID.into());
     }
@@ -32,10 +43,65 @@ pub(super) fn config(
         "qwen" => qwen(&mut doc, selection, snapshot)?,
         _ => return Err(INVALID.into()),
     };
+    if commented {
+        // Patch only the two owned properties, not the rest of the user's file.
+        let root = CstRootNode::parse(source, &Default::default()).map_err(|_| INVALID)?;
+        let obj = root.object_value().ok_or(INVALID)?;
+        patch(&obj, "model", doc.get("model"))?;
+        if let Some(existing) = obj
+            .object_value("provider")
+            .filter(|_| doc.get("provider").is_some())
+        {
+            patch(&existing, PROVIDER, doc["provider"].get(PROVIDER))?;
+        } else {
+            patch(&obj, "provider", doc.get("provider"))?;
+        }
+        let text = root.to_string();
+        if parse_to_serde_value(&text, &Default::default())
+            .map_err(|_| INVALID)?
+            .as_ref()
+            != Some(&doc)
+        {
+            return Err(INVALID.into());
+        }
+        return Ok((text, before));
+    }
     Ok((
         serde_json::to_string_pretty(&doc).map_err(|_| INVALID)? + "\n",
         before,
     ))
+}
+
+fn patch(obj: &CstObject, key: &str, next: Option<&Value>) -> Result<()> {
+    fn input(v: &Value) -> Result<CstInputValue> {
+        match v {
+            Value::String(s) => Ok(CstInputValue::String(s.clone())),
+            Value::Object(map) => Ok(CstInputValue::Object(
+                map.iter()
+                    .map(|(k, v)| Ok((k.clone(), input(v)?)))
+                    .collect::<Result<_>>()?,
+            )),
+            _ => Err(INVALID.into()),
+        }
+    }
+    let props = obj.properties();
+    if props
+        .iter()
+        .filter(|p| p.name().and_then(|n| n.decoded_value().ok()).as_deref() == Some(key))
+        .count()
+        > 1
+    {
+        return Err(CONFLICT.into());
+    }
+    match (obj.get(key), next) {
+        (Some(p), Some(v)) => p.set_value(input(v)?),
+        (Some(p), None) => p.remove(),
+        (None, Some(v)) => {
+            obj.append(key, input(v)?);
+        }
+        (None, None) => (),
+    }
+    Ok(())
 }
 
 fn local_base(base: &Value) -> Result<&str> {

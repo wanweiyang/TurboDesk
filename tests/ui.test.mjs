@@ -51,15 +51,17 @@ test('desktop integration: routed pages, unified models, plugin templates and as
   const {click,get,input,calls,store}=await setup({island:()=>false,update_status:()=>({configured:false,current:'1.3.0'}),tools:()=>({}),usage:()=>({rows:[],durable:true}),models:({node})=>[node+'-model'],chat:args=>args.onText.onmessage('**诊断完成**')},'Linux',performance,true);
   const children=e=>[e,...(e.children||[]).flatMap(children)];
   const button=(id,text)=>children(get(id)).find(e=>e.textContent===text);
-  for(const name of ['history','usage','tools','router','studio','options','access']){click('nav-'+name);await tick();assert.equal(get(name).hidden,false);}
+  for(const name of ['history','usage','tools','router','studio','options','board']){click('nav-'+name);await tick();assert.equal(get(name).hidden,false);}
   assert.ok(button('tools','Claude Code'));assert.ok(button('tools','Codex CLI'));
   assert.ok(button('router','添加候选'));assert.ok(button('history','开启记录'));
-  input('key',randomUUID());get('nodes').children[1].click();input('key',randomUUID());click('nav-models');
-  await button('unified','查询全部已解锁节点').click();
+  input('key',randomUUID());get('nodes').children[1].click();input('key',randomUUID());click('choose');
+  get('model-scope').value='all';get('model-scope').onchange();await click('query');
   assert.equal(calls.filter(c=>c.name==='models').length,4);
-  assert.ok(button('unified','crs-model'));assert.ok(button('unified','ohmytoken-model'));
-  button('unified','☆').click();assert.ok(store.get('turbodesk:stars:1'));
-  button('unified','对话').click();input('draft','本地测试');click('prompt-plugin');
+  assert.ok(button('catalog','crs-model'));assert.ok(button('catalog','ohmytoken-model'));
+  button('catalog','☆').click();assert.ok(store.get('turbodesk:stars:1'));
+  click('only-stars');assert.equal(get('catalog').children.length,1);
+  assert.doesNotMatch(html,/id="(manual|unified)"/);
+  button('catalog','对话').click();input('draft','本地测试');click('prompt-plugin');
   const ext=get('studio').children[1];ext.children[2].input('自定义');ext.children[3].input('请检查：{{input}}');
   button('studio','保存插件').click();assert.ok(store.get('turbodesk:extensions:1'));button('studio','使用').click();
   assert.equal(calls.some(c=>c.name==='chat'),false);
@@ -74,9 +76,11 @@ test('connection center opens the board, keeps the selected node and route short
   assert.equal((sidebar.match(/<button/g)||[]).length,8);
   assert.doesNotMatch(sidebar,/nav-(access|models|proxy|monitor|usage)"/);
   click('nav-connect');assert.equal(get('board').hidden,false);
-  assert.equal(get('board-grid').children.length,3);
+  assert.doesNotMatch(html,/id="(?:nav-)?(?:access|models)"/);
+  get('nav-board').onkeydown({key:'ArrowRight',preventDefault(){}});assert.equal(get('proxy').hidden,false);
+  click('nav-board');assert.equal(get('board-grid').children.length,3);
   get('preset-list').children[1].click();assert.equal(get('openai').value,'https://api.openai.com/v1');click('dismiss');
-  get('board-grid').children[0].children[0].children[1].click();assert.equal(get('access').hidden,false);
+  get('board-grid').children[0].children[0].children[1].click();assert.equal(get('credentials').hidden,false);
   get('nodes').children[1].click();input('key',randomUUID());click('wire-anthropic');
   click('to-models');input('search','astra');click('nav-proxy');
   assert.equal(get('nav-connect')['aria-current'],'page');
@@ -87,13 +91,14 @@ test('connection center opens the board, keeps the selected node and route short
   get('nav-monitor').onkeydown({key:'ArrowRight',preventDefault(){}});
   assert.equal(get('usage').hidden,false);assert.equal(get('probe').hidden,true);
   click('nav-connect');assert.equal(get('board').hidden,false);
-  click('nav-models');assert.equal(get('search').value,'astra');
+  click('choose');assert.equal(get('search').value,'');
+  assert.equal(get('use').hidden,true);
   assert.equal(get('wire-anthropic')['aria-pressed'],'true');
   click('nav-data');assert.equal(get('nav-usage')['aria-selected'],'true');
   click('gateway');assert.equal(get('proxy').hidden,false);
   get('proxy-list').children[0].children[0].children[4].click();
   assert.equal(get('provider-name').textContent,'ohmytoken');
-  assert.equal(get('nav-access')['aria-selected'],'true');
+  assert.equal(get('connection').open,true);
 });
 
 test('data center keeps usage accessible with no providers and explains legacy gateway',async()=>{
@@ -118,19 +123,19 @@ test('provider file survives fresh sessions, isolates nodes and supports explici
     if(r.action==='save')records[r.node]=r.key;
     if(r.action==='delete')delete records[r.node];
   }};
-  const first=await setup(mock),key=randomUUID();first.click('nav-access');
+  const first=await setup(mock),key=randomUUID();first.click('current');
   first.input('key',key);await first.get('key').onblur();
   assert.equal(first.get('saved').textContent,'已保存到本机');assert.equal(first.store.size,0);
-  const next=await setup(mock);next.click('nav-access');assert.equal(next.get('key').value,key);
+  const next=await setup(mock);next.click('current');assert.equal(next.get('key').value,key);
   next.get('nodes').children[1].click();assert.equal(next.get('key').value,'');
   next.get('nodes').children[0].click();const remove=next.click('disk-remove');next.click('yes');await remove;
-  const last=await setup(mock);last.click('nav-access');assert.equal(last.get('key').value,'');
+  const last=await setup(mock);last.click('current');assert.equal(last.get('key').value,'');
 });
 
 test('per-node WebCrypto vault roundtrip, wrong node, deletion and explicit macOS import', async () => {
   const secret = randomUUID(), phrase = randomUUID();
   const {get,click,input,calls,store} = await setup({legacy_key:()=>secret},'MacIntel');
-  click('nav-access');
+  click('current');
   assert.equal(get('legacy').hidden,false);
   assert.ok(!calls.some(c=>c.name==='legacy_key'));
   await click('legacy');
@@ -145,15 +150,41 @@ test('per-node WebCrypto vault roundtrip, wrong node, deletion and explicit macO
   assert.equal(get('pass').value,'');
   click('forget');
   store.set('turbodesk:v1:ohmytoken',record);
-  get('nodes').children[1].click();
+  get('nodes').children[1].click();click('current');
   input('pass',phrase); await click('unlock');
   assert.equal(get('key').value,'');
-  get('nodes').children[0].click();
+  get('nodes').children[0].click();click('current');
   input('pass',phrase); await click('unlock');
   assert.equal(get('key').value,secret);
   const deleting = click('delete-key'); click('yes'); await deleting;
   assert.equal(get('key').value,'');
   assert.ok(!store.has(name));
+});
+
+test('partial search never selects an ID; exact selection keeps assistant draft and remembers route',async()=>{
+  const {click,get,input,store,calls}=await setup({models:()=>['alpha-mini','alpha-plus'],island:()=>false,update_status:()=>({configured:false})},'Linux',performance,true);
+  click('current');input('key',randomUUID());click('wire-anthropic');await click('discover');
+  const enter=()=>get('search').onkeydown({key:'Enter',preventDefault(){}});
+  input('search','alpha');enter();assert.ok(get('connection').open);
+  assert.ok(!store.has('td:model:crs:anthropic'));
+  input('search','alpha-mini');enter();assert.equal(get('choose').textContent,'alpha-mini');
+  click('nav-studio');get('studio').children[0].children[2].input('保留内容');
+  get('studio').children[0].children[5].children[0].click();
+  get('connection-wires').children[0].click();
+  input('search','partial');
+  const escape=()=>get('search').onkeydown({key:'Escape',preventDefault(){}});
+  escape();assert.equal(get('search').value,'');assert.ok(get('connection').open);
+  escape();assert.equal(get('connection').open,false);
+  assert.equal(get('studio').children[0].children[2].value,'保留内容');
+  assert.equal(get('wire-anthropic')['aria-pressed'],'true');
+  get('studio').children[0].children[5].children[0].click();
+  input('search','alpha-plus');enter();
+  assert.equal(get('studio').hidden,false);
+  assert.equal(get('studio').children[0].children[2].value,'保留内容');
+  assert.equal(store.get('td:model:crs:anthropic'),'alpha-plus');
+  assert.equal(store.get('td:wire:crs'),'anthropic');
+  assert.equal(store.get('td:last-provider'),'crs');
+  assert.equal(calls.some(c=>c.name==='chat'),false);
 });
 
 test('model discovery, filter, streaming history, cancellation and isolation', async () => {
@@ -168,7 +199,7 @@ test('model discovery, filter, streaming history, cancellation and isolation', a
       if (requests.length===2) return new Promise(resolve=>{finish=resolve;});
     },cancel:()=>finish()
   });
-  click('nav-access');
+  click('current');
   assert.equal(get('legacy').hidden,true);
   input('key',randomUUID()); click('wire-anthropic');
   await click('discover');
@@ -190,13 +221,13 @@ test('model discovery, filter, streaming history, cancellation and isolation', a
   assert.deepEqual(Array.from(requests[2].messages,m=>m.content),['一','回复完成','三']);
   click('wire-openai');
   assert.equal(get('messages').children.length,0);
-  click('nav-models'); input('manual','manual-id'); click('use');
+  click('choose'); input('search','manual-id'); click('use');
   input('draft','四'); await click('send');
   assert.equal(requests[3].messages.length,1);
   assert.equal(requests[3].model,'manual-id');
-  click('nav-access'); input('key',randomUUID()); click('wire-anthropic'); click('nav-chat');
+  click('current'); input('key',randomUUID()); click('wire-anthropic'); click('nav-chat');
   assert.equal(get('messages').children.length,0);
-  events.pagehide(); click('nav-access');
+  events.pagehide(); click('current');
   assert.equal(get('key').value,'');
 });
 
@@ -210,13 +241,13 @@ test('chat footer measures this turn only, with honest fallbacks and model isola
     if(turn===1)return {streamed:true,output:21,input:100,cached:80};
     if(turn===3)return {streamed:false,output:1};
   }},'Linux',{now:()=>time});
-  click('nav-access');input('key',randomUUID());click('nav-models');input('manual','one');click('use');
+  click('current');input('key',randomUUID());click('choose');input('search','one');click('use');
   input('draft','一');await click('send');
   assert.equal(get('speed-rate').textContent,'40.0 tok/s');
   assert.equal(get('speed-output').textContent,'21 tok');
   assert.equal(get('speed-time').textContent,'1.00 s');
   assert.equal(get('speed-cache').textContent,'缓存命中 80%');
-  click('nav-models');input('manual','two');click('use');
+  click('choose');input('search','two');click('use');
   assert.equal(get('speed-rounds').textContent,'0 轮');
   assert.equal(get('speed-cache').hidden,true);
   input('draft','二');await click('send');
@@ -234,8 +265,8 @@ test('chat footer measures this turn only, with honest fallbacks and model isola
 test('a late model response never reappears after the key changes', async () => {
   let complete;
   const {get,click,input} = await setup({models:()=>new Promise(resolve=>{complete=resolve;})});
-  click('nav-access'); input('key',randomUUID()); const pending = click('discover');
-  click('nav-access'); input('key',randomUUID()); click('nav-models');
+  click('current'); input('key',randomUUID()); const pending = click('discover');
+  click('current'); input('key',randomUUID()); click('choose');
   complete(['obsolete']); await pending;
   assert.equal(get('catalog').children.length,0);
 });
@@ -260,11 +291,11 @@ test('versioned provider edits, validation, presets, copy and operational IPC', 
   click('start'); input('name','Test'); input('openai','https://one.example/v1'); input('anthropic','https://two.example');
   await click('apply'); assert.equal(version,0);
   get('preset').value='1'; get('preset').onchange(); await click('apply');
-  assert.equal(get('provider-name').textContent,'DeepSeek');
+  click('current');assert.equal(get('provider-name').textContent,'DeepSeek');
   await get('endpoints').children[1].children[1].click();
   assert.equal(calls.at(-1).args.text,'http://127.0.0.1:8787/api-local/v1');
   click('edit'); input('name','renamed'); get('enabled').checked = get('keepalive').checked = false;
-  await click('apply'); assert.equal(get('provider-name').textContent,'renamed');
+  await click('apply'); click('current');assert.equal(get('provider-name').textContent,'renamed');
   assert.equal(get('key').disabled,true); assert.equal(providers[0].keepalive,false);
   click('edit'); const deleting = click('delete-provider'); click('yes'); await deleting;
   assert.equal(get('nodes').children.length,0);
@@ -347,16 +378,16 @@ test('optional relay presets can be added repeatedly and removed without returni
   for(const name of ['CRS','OhMyToken','CRS']) {
     click('add'); const preset=get('preset');
     preset.value=preset.children.find(x=>x.textContent===name).value;preset.onchange();
-    await click('apply');assert.equal(get('provider-name').textContent,name);
+    await click('apply');get('board-grid').children[serial-1].children[0].children[1].click();assert.equal(get('provider-name').textContent,name);
     assert.equal(get('empty').hidden,true);
-    assert.equal(get('endpoints').children[1].children[0].textContent,`http://127.0.0.1:8787/api-${serial}/v1`);
+    assert.equal(get('endpoints').children[1].children[0].textContent,`http://127.0.0.1:8787/api-${serial}/v1`);click('connection-close');
   }
   click('nav-monitor');await click('probe');assert.ok(calls.some(c=>c.name==='probe'));
   assert.equal(get('metrics').children.length,3);
-  click('nav-access');
-  for(let i=0;i<3;i++){click('edit');const deleting=click('delete-provider');click('yes');await deleting;}
+  click('nav-connect');
+  for(let i=0;i<3;i++){get('board-grid').children[0].children[0].children[2].click();const deleting=click('delete-provider');click('yes');await deleting;}
   await click('retry');assert.equal(get('nodes').children.length,0);
-  assert.equal(get('empty').hidden,false);
+  assert.equal(get('board-grid').children.length,1);assert.equal(get('board').hidden,false);
 });
 
 test('outbound HTTP/SOCKS5 settings keep passwords out of provider metadata and allow replacing or clearing', async () => {
@@ -385,11 +416,11 @@ test('outbound HTTP/SOCKS5 settings keep passwords out of provider metadata and 
   let sent=calls.filter(c=>c.name==='settings').at(-1).args.change;
   assert.equal(JSON.stringify(sent.proxy),JSON.stringify({mode:'socks5',host:'127.0.0.1',port:1080,username:'alice'}));
   assert.equal(sent.proxyPassword,'proxy-secret');
-  assert.equal(get('provider-name').textContent,'Proxy Node');
+  click('current');assert.equal(get('provider-name').textContent,'Proxy Node');
   assert.match(get('identity').textContent,/出站 SOCKS5 · 127\.0\.0\.1:1080 · alice/);
   click('nav-proxy');
   assert.match(get('proxy-list').children[0].children[0].children[2].textContent,/出站 SOCKS5/);
-  click('nav-access'); click('edit');
+  click('current'); click('edit');
   assert.equal(get('proxy-pass').value,'');
   assert.equal(get('proxy-clear-label').hidden,false);
   input('name','Proxy Node 2');
@@ -404,5 +435,5 @@ test('outbound HTTP/SOCKS5 settings keep passwords out of provider metadata and 
   sent=calls.filter(c=>c.name==='settings').at(-1).args.change;
   assert.equal(JSON.stringify(sent.proxy),JSON.stringify({mode:'direct'}));
   assert.equal(providers[0].proxyHasPassword,false);
-  assert.equal(get('identity').textContent.includes('出站 直连'),true);
+  click('current');assert.equal(get('identity').textContent.includes('出站 直连'),true);
 });

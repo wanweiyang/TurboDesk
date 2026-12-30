@@ -66,7 +66,7 @@
     const heading = el('div','','row wrap'), controls = el('div','','grid');
     const summary = el('div','','grid'), details = el('div','','card');
     const save = action('导出 CSV',null,'primary');
-    heading.append(el('h2','用量统计'),action('刷新',render,'push'),save);
+    heading.append(action('刷新',render,'push'),save);
     controls.append(select('时间范围','period',[['1','今天'],['7','近 7 天'],['30','近 30 天'],['','全部日期']],update));
     for (const key of Object.keys(describe)) {
       const choices = [...new Set(data.rows.map(row => row[key]))].sort().map(id => [id,describe[key](id)]);
@@ -85,6 +85,11 @@
       const sum = key => rows.reduce((n,row) => n + row[key],0);
       const input = sum('input'), output = sum('output');
       summary.replaceChildren();
+      summary.hidden=!rows.length;
+      if (!rows.length) {
+        details.replaceChildren(el('small',data.rows.length ? '当前筛选条件下暂无记录。' : '暂无用量记录。通过网关发起对话后，点击刷新查看。'));
+        return;
+      }
       for (const [name,count,hint] of [
         ['总 Token',input + output,`输入 ${number(input)} · 输出 ${number(output)}`],
         ['请求次数',sum('requests'),`失败 ${number(sum('failures'))} · 已上报用量 ${number(sum('reported'))}`],
@@ -95,10 +100,6 @@
         summary.append(card);
       }
       details.replaceChildren(plot(rows),el('h3',`每日明细 · ${rows.length} 组`));
-      if (!rows.length) {
-        details.append(el('small',data.rows.length ? '当前筛选条件下暂无记录。' : '暂无用量记录。通过网关发起对话后，点击刷新查看。'));
-        return;
-      }
       const grid = el('div','','grid');
       details.append(grid);
       let index = 0;

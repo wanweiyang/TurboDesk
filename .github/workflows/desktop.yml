@@ -1,5 +1,8 @@
 name: Desktop bundles
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*.*.*']
 permissions:
   contents: read
 jobs:
@@ -32,6 +35,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev
+      - name: Check release tag against the desktop version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: node -e "if ('v'+require('./src-tauri/tauri.conf.json').version !== process.env.GITHUB_REF_NAME) process.exit(1)"
+      - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
       - run: go test ./...
       - run: node --test "tests/*.test.mjs"
@@ -46,3 +53,40 @@ jobs:
             src-tauri/target/release/bundle/**/*.exe
             src-tauri/target/release/bundle/**/*.dmg
           if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+      - name: Verify all platforms and publish installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          mkdir release
+          for ext in dmg exe deb; do
+            matches=(packages/**/*."$ext")
+            [[ ${#matches[@]} == 1 ]] || exit 1
+            case "$ext" in
+              dmg) platform=macOS-arm64 ;;
+              exe) platform=Windows-x64 ;;
+              deb) platform=Linux-amd64 ;;
+            esac
+            cp "${matches[0]}" "release/TurboDesk-${TAG#v}-$platform.$ext"
+          done
+          cd release
+          sha256sum ./*.dmg ./*.exe ./*.deb > SHA256SUMS.txt
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ./* --clobber
+          else
+            gh release create "$TAG" ./* --verify-tag --title "TurboDesk $TAG" --notes 'macOS Apple Silicon：.dmg · Windows x64：.exe · Debian / Ubuntu amd64：.deb。构建未做商业签名或 Apple 公证，请核对 SHA256SUMS.txt。'
+          fi

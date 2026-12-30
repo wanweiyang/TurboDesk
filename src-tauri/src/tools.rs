@@ -597,7 +597,16 @@ fn manage_request(
             return Err(IO.into());
         }
     }
-    let file = spec.file;
+    let jsonc = format!("{}c", spec.file);
+    let use_jsonc =
+        matches!(tool, "opencode" | "mimo-cli") && dir.join(&jsonc).try_exists().map_err(|_| IO)?;
+    if use_jsonc
+        && (dir.join(spec.file).try_exists().map_err(|_| IO)?
+            || dir.join(format!("{}.turbodesk.bak", spec.file)).exists())
+    {
+        return Err("同时存在 JSONC 和 JSON 配置或旧备份，请核对后再应用。".into());
+    }
+    let file = if use_jsonc { jsonc.as_str() } else { spec.file };
     let path = dir.join(file);
     let backup = dir.join(format!("{file}.turbodesk.bak"));
     if action == "status" {
@@ -629,12 +638,6 @@ fn manage_request(
         })
     {
         return Err("未知能力选项。".into());
-    }
-    if !restore
-        && matches!(tool, "opencode" | "mimo-cli")
-        && path.with_extension("jsonc").try_exists().map_err(|_| IO)?
-    {
-        return Err("发现同名 JSONC 配置，请先手动核对优先级。".into());
     }
     let mut notes = Vec::<String>::new();
     let source = read(&path)?;
@@ -995,6 +998,43 @@ mod tests {
         assert!(error.contains("解锁"));
         assert!(!home.join(".grok").exists());
         fs::remove_dir(home).unwrap();
+    }
+
+    #[test]
+    fn jsonc_existing_file_keeps_comments_and_restores_model() {
+        let home = mock_home();
+        for tool in ["mimo-cli", "opencode"] {
+            let spec = adapter(tool).unwrap();
+            let dir = home.join(spec.dir);
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("{}c", spec.file));
+            let original="{\n // keep header\n \"model\": \"other/old\",\n \"provider\": { /* preserve */ \"other\": {}, },\n \"mcp\": {},\n}";
+            fs::write(&path, original).unwrap();
+            let run = |action: &str, model: &str, token: Option<&str>| {
+                manage(&home, action, tool, "auto", model, token, &[])
+            };
+            for (preview, action, model) in [
+                ("preview", "apply", "smart"),
+                ("preview", "apply", "second"),
+                ("previewRestore", "restore", ""),
+            ] {
+                let p = run(preview, model, None).unwrap();
+                assert_eq!(p["path"], json!(path));
+                run(action, model, p["confirmation"].as_str()).unwrap();
+                let text = fs::read_to_string(&path).unwrap();
+                assert!(
+                    text.contains("keep header")
+                        && text.contains("preserve")
+                        && text.contains("mcp")
+                );
+                assert_eq!(text.contains("turbodesk/"), action == "apply");
+                assert!(!dir.join(spec.file).exists());
+            }
+            assert!(fs::read_to_string(&path).unwrap().contains("other/old"));
+            fs::write(dir.join(spec.file), "{}").unwrap();
+            assert!(run("preview", "new", None).is_err());
+        }
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
