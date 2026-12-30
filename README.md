@@ -1,161 +1,21 @@
-<p align="center"><img src="website/assets/companion.svg" width="180" alt="TurboDesk 机器人"></p>
-
+<p align="center"><img src="website/assets/companion.svg" width="108" alt="TurboDesk 机器人"></p>
 <h1 align="center">TurboDesk</h1>
-<p align="center"><a href="https://github.com/wanweiyang/TurboDesk/releases/latest"><strong>下载最新版本</strong></a> · <a href="https://github.com/wanweiyang/TurboDesk/actions/workflows/desktop.yml">查看构建进度</a></p>
-<p align="center"><strong>你的 AI 工具，一个工作台。</strong></p>
-<p align="center">集中管理多个模型，连接常用的编程工具。从日常对话到终端开发，在桌面上切换自如。</p>
-<p align="center"><a href="#产品预览">产品预览</a> · <a href="#快速开始">快速开始</a> · <a href="#桌面导航">功能说明</a> · <a href="#架构和构建">从源码构建</a></p>
+<p align="center">在一个桌面工作台管理 AI 模型，为 Claude Code、Codex CLI、Grok Build CLI 等工具切换模型。</p>
 
-![TurboDesk 应用桌面：选择工具和模型，确认后启动](website/assets/apps.png)
+<p align="center">
+  <a href="https://github.com/wanweiyang/TurboDesk/releases/download/v1.5.2/TurboDesk-1.5.2-macOS-arm64.dmg"><strong>macOS 14+ · Apple Silicon</strong></a> ·
+  <a href="https://github.com/wanweiyang/TurboDesk/releases/download/v1.5.2/TurboDesk-1.5.2-Windows-x64.exe"><strong>Windows · x64</strong></a> ·
+  <a href="https://github.com/wanweiyang/TurboDesk/releases/download/v1.5.2/TurboDesk-1.5.2-Linux-amd64.deb"><strong>Debian / Ubuntu · amd64</strong></a>
+</p>
 
-## 你可以用它做什么？
-
-- **统一接入模型**：把 OpenAI 兼容和 Anthropic 服务放在一起，查询模型、收藏常用线路，或直接在工作台对话。
-- **连接编程工具**：为 Claude Code、Codex CLI、Grok Build CLI 等工具选择模型。写入前可预览，首次应用时备份受管字段。
-- **比较线路**：对比直连、HTTP 和 SOCKS5 的连接耗时。开启限流切换后，若上游在输出前返回 429，网关会尝试下一个协议匹配的候选。
-- **查看用量**：按服务商、模型和日期筛选请求，查看输入、输出和缓存用量，导出 CSV。
-
-## 产品预览
-
-以下界面使用示例数据，点击图片可查看大图。
-
-| 模型接入 | 对话工作台 | 用量统计 |
-| :---: | :---: | :---: |
-| [![模型接入](website/assets/models.png)](website/assets/models.png) | [![对话工作台](website/assets/chat.png)](website/assets/chat.png) | [![用量统计](website/assets/usage.png)](website/assets/usage.png) |
-
-## 下载安装
-
-打开 [GitHub Releases](https://github.com/wanweiyang/TurboDesk/releases/latest)，在 **Assets** 中按系统选择安装包。macOS 14+（Apple Silicon）选择 `.dmg` 或 `.zip`，Windows x64 选择 `.exe`，Debian / Ubuntu amd64 选择 `.deb`。请以发布页实际提供的文件为准，`Source code` 是源码，不是安装包。当前构建未做商业签名或 Apple 公证。
+![TurboDesk 应用管理界面（示例数据）](website/assets/apps.png)
 
 ## 快速开始
 
-1. **添加服务商**：在「接入中心」选择预设或自定义接入，核对服务商域名后填写自己的 API Key。
-2. **选择模型**：点击「刷新模型 ID」，选择账号可用的模型。服务商未提供目录时，可以手动填写完整 ID。
-3. **开始使用**：在工作台发一条消息，或在「应用管理」选择已安装的工具，核对配置后点击「应用并启动」。
+1. **接入服务商**：在「接入中心」选择服务商，核对域名后填写自己的 API Key。
+2. **选择模型**：点击「刷新模型 ID」从列表中选择，或手动输入完整 ID。
+3. **开始使用**：直接在工作台对话，或在「应用管理」选择支持的工具，确认配置后点击「应用并启动」。
 
-> **隐私与费用**：模型请求由所选服务商处理并按其规则计费。API Key 默认以明文保存在本机配置文件中，可关闭自动保存。请勿将密钥文件提交到仓库或分享给他人。
+> API Key 默认明文保存在本机，可关闭自动保存。模型调用由所选服务商计费。当前安装包未做商业签名或 Apple 公证。
 
-## TurboDesk 1.5.2 · 桌面版说明
-
-macOS、Windows、Linux 共用 Tauri 2 桌面宿主和内置界面。应用不打开外部浏览器，不启动前端 HTTP 服务。`127.0.0.1:8787` 仅用于本机 API 客户端与网关诊断，不再提供 `/dashboard`、`/desktop` 或网页设置接口。
-
-## 桌面导航
-
-- **新对话**：点击品牌返回当前会话，点击「新对话」或按 ⌘/Ctrl + N 新建。当前模型有草稿或对话时先确认。已开启本地历史时，欢迎页显示最近两条记录。在设置中切换主题及声带动效。
-- **添加服务商**：可先填写 API Key、选择协议，点击「刷新模型 ID」查询真实目录，选择或手填默认模型，再保存。查询只在点击后发往填写的地址，遵循草稿代理，不先注册路由。换地址会清空密钥。默认保存到本机文件，也可选择仅加密保存或仅本次使用。
-- **应用桌面**：20 个应用统一检测、筛选、置顶和启动。支持原生模型配置的应用会显示「应用并启动」，双击同样需要确认。取消或失败不会回退启动。其他应用明确标记手动接入，不会写入配置或传入模型。Claude Code 对部分模型支持 `[1m]`，Codex CLI 支持上下文与联网搜索；未支持的开关不展示。
-- **接入中心**：默认显示模型管理看板，仅保留模型管理、代理与线路。点击服务商名称管理密钥，点击卡片上的选择模型进行查询。
-- **数据中心**：实时监控、用量统计。实时监控展示运行中的网关指标，统计页按日期汇总并支持导出。
-- 数据中心记住最近页签，可用左右方向键、Home 和 End 切换。
-
-
-**统一路由和用量统计需要 1.3.0 网关。** 若 8787 仍被独立的 0.6.0 服务占用，普通对话和旧地址可继续使用，但新功能不会生效。请在没有调用、可短暂中断服务时再切换，尤其不要在依赖此端口的任务执行期间重启。退出桌面不会结束独立网关。网关只监听本机，配置目录的 `.desktop-control` 仅供当前用户的客户端与网关通信，不能共享。
-
-1. **接入中心 → 模型管理 → 选择模型**：解锁各节点后点击「查询全部已解锁节点」。可跨节点和协议搜索，点击星标保存收藏。目录权限与实际推理权限可能不同。
-2. **智能路由**：在同一别名下配置最多 32 个有序候选，分别指定节点、协议和实际模型。确认启用后复制本机令牌；仅将本机令牌和别名（默认 `smart`）交给外部客户端。OpenAI 入口 `http://127.0.0.1:8787/auto/v1` 支持 models、chat/completions 和 responses。Claude Code 使用 `http://127.0.0.1:8787/auto/anthropic`，支持 messages、messages/count_tokens。仅同协议转发，不做模型能力转换。候选必须支持所选接口。默认不回退；可显式选择 429 限流且尚未输出时按优先级尝试下一节点，限流冷却 30 秒。切换可能把原请求发给另一服务商。超时、已输出、其他错误不会重放。
-3. **本机令牌的生命周期**：不保存上游密钥或本机令牌到路由草稿。运行时授权每 30 秒续期，失去续期最多 90 秒失效。使用期间请保持桌面运行；重启、停用或清空临时数据后重新启用并更新客户端令牌。已有单节点入口不受统一路由影响。
-4. **应用管理**：先退出目标客户端，选择协议匹配的服务商和模型，确认预览中的配置位置、模型、入口与凭据变量后再应用。只备份受管字段，恢复时选择「恢复备份」。直接节点用对应服务商密钥，auto 用当次路由令牌；macOS 受管 CLI 确认启动后自动传递已填写或解锁的节点密钥，auto 只传已启用且别名和协议匹配的路由令牌。见下方适配表。
-5. **用量统计**：按本地日期、节点、模型和协议查询，导出 CSV 到下载目录。`usage.json` 保留最近最多 2048 组汇总，不含原始对话和密钥。一次回退会有多条上游尝试。未上报的用量不会估算，不等于服务商账单。
-6. **历史和 Markdown**：默认只在内存，开启历史后仅后续完成的问答会以明文保存在本地，最多 100 个会话、约 100 万 UTF-16 单元。支持搜索、继续、删除、文本导出。Markdown 支持代码块、表格、列表和基础内联格式，不加载远程图片及 HTML。清空当前对话与删除历史是两个操作。
-7. **设置**：显示或隐藏置顶悬浮窗，查看当前节点最近一次流式样本。导出服务商设置到下载目录，仅含名称、地址、保活状态；恢复时追加为新 ID、停用，不覆盖现有配置，不包含密钥、出站代理、历史或路由。应用更新需发布者在构建时配置签名源及公钥；未配置时仅可打开发布页。启用后启动和每 24 小时检查，用户确认后验签、核验文件并打开安装程序，不会静默覆盖。详见 [签名发布说明](scripts/release/README.md)。
-8. **语音**：在已选模型的 OpenAI 对话中点击录音，再次点击结束。仅在二次确认后把音频交给当前服务商的 `whisper-1` 转写，可能计费。最多 60 秒、4 MiB。内容只进入草稿；平台不支持录音时可按界面提示用系统听写。
-9. **助手与插件**：使用预设助手或自定义提示词，预览内容并点击确认后单独询问所选模型，或写入对话草稿。插件为本地声明式 JSON，不执行外部脚本。例：`{"schema":"turbodesk.prompt.1","name":"提取待办","prompt":"请提取以下事项的负责人和截止日期：{{input}}"}`。可导入、导出和删除，不要将凭据写入模板。
-
-## 使用
-
-1. 新安装默认没有服务商，也不访问任何上游。点「＋ 添加」，可选 CRS、OhMyToken、DeepSeek、OpenAI、Anthropic、Gemini、OpenRouter、通义千问、Moonshot 预设或自定义。预设只填充表单；保存后才注册路由。同一预设可以添加多次，分别保存密钥。请在输入密钥前核对当前节点和域名。
-2. 在「接入中心 → 模型管理 → 点击服务商名称」填写密钥。默认隐藏并自动保存至用户配置目录 TurboDesk/api-keys.json（明文，macOS 权限 0600），重启按节点和上游地址自动读取。不要分享此文件。同一用户运行的其他程序仍可读取它。关闭自动保存不会删除已有记录，需点击「删除本机密钥」。独立口令加密备份与该文件分开管理，重启后需手动解锁备份。
-3. 打开「接入中心 → 模型管理 → 选择模型」，选协议，查询、搜索或手动输入模型 ID。获取目录不调用推理；目录不代表该模型在特定协议下一定可用。选择模型后，在对话中用 ⌘/Ctrl + Enter 发送。多轮历史按节点、协议和模型分开，默认仅保存在内存中。发送按上游规则计费；停止生成不代表撤销计费。
-4. 「接入中心 → 代理与线路」查看各节点的入口、上游请求地址、保活、出站代理与最近连接复用情况。点击「单节点测速」只探测该节点，点击「管理」可修改启用、保活及出站代理设置。「数据中心 → 实时监控」可测所有启用的节点，并查看最近有效 SSE 的首文本延迟、用量和估算速度。每 30 秒为开启保活的节点发起匿名 HEAD。手动测速比较连接池与独立冷连接，不能当成模型推理提速。
-5. 「设置」控制登录自启、清空临时数据、退出。关窗隐藏至系统托盘；再次启动会唤起已有窗口。Linux 桌面需支持 AppIndicator 才能显示托盘。完全退出会关闭本实例拉起的子进程，不影响独立运行的网关。
-
-## 自动选择最快线路
-
-「接入中心 → 代理与线路 → 线路对比」中填写同时支持 HTTP/SOCKS5 的代理主机和端口。未配置时预填 `127.0.0.1:12451`，不会自动启用。点击「一键测速」仅推荐；点击「自动选择最快线路」自动测速并勾选，也可复用一分钟内的有效结果。仍需点击「保存」才会改变该节点的新请求。不是定时自动切换。桌面版仍兼容 0.6.0 后台网关。
-
-三路并行，各用三次新建 HTTPS 连接向同一上游根路径发匿名 HEAD，包含直连探测。2xx、3xx、401、404、405 视作可达；少于两次成功不入选。先比成功次数，再比耗时中位数，同分优先直连。全部不可用时不切换。测试不发模型密钥或推理请求，结果不代表推理速度。已存代理认证只用于原地址、端口及协议，不向另一种协议发送。切换到不同认证线路请在编辑服务商中单独配置。
-
-## 对话底部测速
-
-无需额外请求。桌面端从发送开始计时，在收到首段可见文本时记录首字延迟，完成后显示总耗时。生成中按实际收到的字符显示字符/s；若上游报告输出用量，完成后按（输出 Token − 1）÷ 首末段文本间隔估算 tok/s。上游用量可能包含推理 Token。单段回复、非流式回复或间隔不足 100 ms 时不展示速率。仅在服务商提供输入与缓存读取量时显示本轮缓存命中率。OpenAI 流式请求使用 `stream_options.include_usage`，不自动重试。桌面 0.6.1 沿用 0.6.0 网关协议。
-
-## 升级
-
-- 请先停用旧版 Windows/Linux 浏览器便携版自启并退出旧进程。0.4 不再使用旧网页中的加密存储；保存密钥前请准备好原始凭据。不会自动提取或删除旧浏览器数据。
-- 原 macOS 版可在对应节点点击「从旧版钥匙串导入」，按系统提示授权。成功后需要在新应用中加密保存；导入不会删除原记录。
-- 如此前安装了独立 Mac LaunchAgent，需要先更新该服务（在源码根目录运行 `./scripts/install-launchd.sh`），或退出旧代理后改用内置网关。旧服务占用 8787 时，新客户端会拒绝不匹配的网关版本。
-- 服务商配置沿用原系统配置目录下的 `TurboDesk/providers.json`。macOS 为 `~/Library/Application Support`，Windows 为 `%APPDATA%`，Linux 为 `$XDG_CONFIG_HOME` 或 `~/.config`。配置不含 API Key。版本冲突时重新读取再编辑。
-
-## HTTP / SOCKS5 出站代理
-
-每个服务商可独立选择出站网络路径，默认「直连」，不影响其他服务商：
-
-| 模式 | 用途 | 说明 |
-| --- | --- | --- |
-| 直连 | 不使用出站代理 | 保持原有公网地址校验和直连行为 |
-| HTTP | 本地或远程 HTTP 代理 | 通过 `CONNECT` 隧道访问 HTTPS 上游；可选用户名密码 Basic 认证 |
-| SOCKS5 | 本地或远程 SOCKS5 代理 | 仅支持 TCP `CONNECT`，域名交给代理解析；可选用户名密码认证 |
-
-在桌面端「接入中心 → 模型管理 → 点击服务商名称 → 编辑服务商」选择「出站代理」，填写代理地址、端口和可选认证信息后保存。模型目录、对话、后台保活和单节点测速都会使用该服务商配置的出站代理。仅修改出站线路不会清空该服务商的对话或模型 API Key。保存后可在「接入中心 → 代理与线路」点击「单节点测速」验证代理链路。
-
-代理密码不写入 `providers.json`，单独保存在同目录的 `proxy-secrets.json`（权限 0600）。它不会通过 `/providers`、`/metrics` 或日志返回；界面只显示是否已保存密码。删除服务商、切换为直连或勾选「清除已保存的代理密码」会删除对应密码。代理地址可填 `127.0.0.1`、`localhost` 或局域网主机（例如本机 Clash 的 HTTP/SOCKS5 端口），但仍只用于 TurboDesk 的显式上游请求，不接管系统网络。应仅配置可信代理；上游 HTTPS 证书仍由 Go 客户端验证。
-
-- 0.4.1 不会自动创建旧版的两个固定节点。若要保留旧客户端地址，升级前可在配置中将对应服务商作为普通记录保留，沿用 `crs` 或 `ohmytoken` 的 ID 和原域名。没有记录的旧路径返回 404。界面新建的节点始终分配独立 ID，删除后重建需重新复制地址。
-
-## 本机 API 和反向代理
-
-在「接入中心 → 模型管理 → 点击服务商名称 → 接入其他客户端」复制地址。`{id}` 是已启用的服务商标识，不是模型 ID。网关按路径查找已保存的 HTTPS 上游，对请求和响应做必要的头部清理，保留模型、请求体、查询参数和流式输出。它不是系统 VPN、全局代理或自动选路器。
-
-| 类型 | 客户端 Base URL | 请求如何转发 |
-| --- | --- | --- |
-| OpenAI | `http://127.0.0.1:8787/{id}/v1` | `/chat/completions` 追加至配置的 OpenAI Base URL |
-| Claude Code | `http://127.0.0.1:8787/{id}/anthropic` | `/v1/messages` 追加至配置的 Anthropic Base URL |
-
-停用和删除会移除新请求的入口和后续保活，已开始的请求仍可完成。服务商列表为空或配置无效时没有默认转发目标。关闭保活只停止定期 HEAD；主动测速仍可检查已启用的节点。
-
-外部客户端必须自行提供对应服务商凭据。Claude Code 自行拼接 `/v1/messages`。同一节点仅启用实际配置的协议，不做跨服务商自动重放或协议转换。自定义最多 32 个，仅支持公网 HTTPS 域名且无端口、凭据、查询串及片段。双协议共用密钥，域名必须一致。更换域名需新建节点；改名不影响本地地址。HTTP/SOCKS5 出站代理只影响网关向后的连接，外部客户端连接 `127.0.0.1:8787` 的方式不变。
-
-## 架构和构建
-
-- `ui/` 仅打入桌面应用，不可独立部署。界面通过 Tauri IPC 调用 Rust 的配置、密钥迁移、流式请求、监控、剪贴板和登录项命令。参考 EchoBird 的单实例、托盘和服务商中心机制，使用独立实现。
-- `src-tauri/` 管理桌面生命周期。附带 Go 子进程：`--settings` 只通过标准输入输出读取或更新配置，`--sidecar` 随父进程管道关闭退出。`go run .` 单独运行的仅为 API 网关。健康检查 `curl http://127.0.0.1:8787/healthz`。
-- 使用 Rust 1.93+、Go 1.23+、Python 3。三端均需安装 [Tauri 平台构建依赖](https://v2.tauri.app/start/prerequisites/)，Windows 需 WebView2 和 MSVC，Linux 需 WebKitGTK 4.1 和 AppIndicator，macOS 目标为 14+。用户运行打包后的程序不需要 Node、Rust 或 Go。
-
-```sh
-# 从项目根目录，在目标系统原生构建。Windows 可把 python3 换成 python。
-python3 scripts/sidecar.py
-cargo install tauri-cli --version '^2' --locked
-cargo tauri build
-
-# 或仅在 macOS 生成本地签名的应用，输出到全新的应用目录
-./scripts/build-desktop.sh "$HOME/Applications/TurboDesk.app"
-```
-
-测试命令（Node 22+ 仅用于界面测试）：
-
-```sh
-python3 scripts/sidecar.py
-go test ./...
-go vet ./...
-node --test "tests/*.test.mjs"
-cargo test --locked --manifest-path src-tauri/Cargo.toml
-```
-
-仓库的 `Desktop bundles` 工作流可手动运行三端构建。构建成功并不等于通过真机测试。产物未做商业签名或 Apple 公证。
-
-## 1.5.2 应用模型适配表
-
-| 客户端 | 默认配置（相对用户目录） | 启动环境变量 |
-|---|---|---|
-| Grok Build CLI | `.grok/config.toml` 的 `model.turbodesk` 和 `models.default` | `TURBODESK_GROK_API_KEY` |
-| Claude Code | `.claude/settings.json`，Anthropic Messages | `ANTHROPIC_AUTH_TOKEN` |
-| Codex CLI | `.codex/config.toml`，要求上游支持 Responses | `TURBODESK_API_KEY` |
-| OpenCode CLI / 桌面版 | `.config/opencode/opencode.json`，共用配置和备份 | `TURBODESK_OPENCODE_API_KEY` |
-| MiMo CLI | `.config/mimocode/mimocode.json`，需兼容 OpenCode 环境变量引用 | `TURBODESK_MIMO_API_KEY` |
-| Qwen Code | `.qwen/settings.json`，OpenAI 模型列表和认证类型 | `TURBODESK_QWEN_API_KEY` |
-| Pi | `.pi/agent/models.json`，仅本应用启动时用 `--provider` 和 `--model` 选中 | `TURBODESK_PI_API_KEY` |
-| OpenClaw | `.openclaw/openclaw.json`，模型白名单必须允许，已有网关须另外设置变量并重启 | `TURBODESK_OPENCLAW_API_KEY` |
-
-macOS 的 CLI 从新的终端窗口启动。已解锁的凭据通过最长 30 秒的本地一次性通道注入目标 CLI 环境，其子进程可能继承；命令历史和配置不含密钥。未解锁的直接节点会在应用内提示，不打开终端。目录冲突或取消时不启动 CLI，但已确认的配置仍会保留，可从应用桌面恢复。其他系统以及 OpenCode 桌面版需要 TurboDesk 自身启动环境可见该变量。配置使用默认目录，存在目录覆盖、同名 JSONC 或独立同名提供商时请先检查冲突。不要将密钥当成模型 ID，也不要把密钥写进命令历史。
-
-以上是适配器支持范围，不保证所有客户端版本、已运行实例或项目配置都按用户默认值生效。首次使用请核对客户端当前模型和网关请求记录。其他 11 个桌面客户端只按原配置启动。
+[最新版本与校验值](https://github.com/wanweiyang/TurboDesk/releases/latest) · [使用指南](docs/guide.md) · [工具适配表](docs/guide.md#152-应用模型适配表) · [从源码构建](docs/guide.md#架构和构建)
